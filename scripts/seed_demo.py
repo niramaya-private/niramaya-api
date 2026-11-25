@@ -1,0 +1,34 @@
+"""Creates the demo story and prints what you need to play it.
+Run: docker compose exec -T api python -m scripts.seed_demo
+Makes patient Sita Verma with allergies, a condition, medicines, vitals and a lab report, registers a desk device
+for the demo doctor, and issues a fresh patient QR. Safe to run again (it makes a new patient each time)."""
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import httpx
+
+from scripts._lib import BASE, login
+
+c = httpx.Client(base_url=BASE, timeout=30)
+u = uuid.uuid4().hex[:6]
+P = login(c, f"sita.{u}@example.com")
+A = login(c, "admin@niramaya.demo")
+ph = P["h"]
+c.patch("/api/me", headers=ph, json={"name": "Sita Verma", "preferred_language": "hi"})
+c.patch("/api/patients/me", headers=ph, json={"date_of_birth": "1982-03-09", "sex": "female", "blood_group": "B+"})
+c.post("/api/patients/me/allergies", headers=ph, json={"substance": "Penicillin", "reaction": "Rash", "severity": "severe"})
+c.post("/api/patients/me/conditions", headers=ph, json={"name": "Type 2 diabetes", "since": "2019-05-01"})
+c.post("/api/patients/me/conditions", headers=ph, json={"name": "Hypertension", "since": "2021-01-10"})
+c.post("/api/patients/me/medications", headers=ph, json={"name": "Metformin", "dose_text": "500 mg", "times": ["08:00", "20:00"]})
+c.post("/api/patients/me/medications", headers=ph, json={"name": "Amlodipine", "dose_text": "5 mg", "times": ["09:00"]})
+now = datetime.now(timezone.utc)
+items = [{"type": "heart_rate", "value": 78 + i, "measured_at": (now - timedelta(hours=i + 1)).isoformat(), "source": "healthkit", "external_id": f"{u}-hr-{i}"} for i in range(4)]
+items += [{"type": "blood_pressure", "value": 152, "value2": 96, "measured_at": (now - timedelta(hours=2)).isoformat(), "source": "healthkit", "external_id": f"{u}-bp"},
+          {"type": "steps", "value": 4200, "measured_at": (now - timedelta(hours=3)).isoformat(), "source": "healthkit", "external_id": f"{u}-st"}]
+c.post("/api/patients/me/vitals/batch", headers=ph, json={"items": items})
+report = b"Hemoglobin 11.2 g/dL (12.0-15.5)\nGlucose Fasting 148 mg/dL (70-99)\nHbA1c 7.9 %\nCreatinine 0.9 mg/dL (0.6-1.2)\n"
+c.post("/api/patients/me/documents", headers=ph, files={"file": ("lab-report.txt", report, "text/plain")})
+dev = c.post("/api/admin/devices", headers=A["h"], json={"name": f"Desk {u}", "doctor": "doctor@niramaya.demo"}).json()["data"]
+qr = c.post("/api/patients/me/qr", headers=ph, json={}).json()["data"]["qr_string"]
+print(json.dumps({"patient_login": f"sita.{u}@example.com", "device_id": dev["id"], "device_secret": dev["secret"], "qr": qr}))

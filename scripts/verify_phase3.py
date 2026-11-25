@@ -208,6 +208,11 @@ def main() -> int:
     last_seq = ev["seq"]
     w.close()
 
+    print("doctor patient list")
+    lst = c.get("/api/doctor/patients", headers=dh).json()["data"]
+    ids = [x["id"] for x in lst]
+    check("one row per patient even with several QR grants", len(ids) == len(set(ids)) and pid in ids, str(ids))
+
     print("websocket")
     check("no token: 4401", ws_close_code("") == 4401)
     check("garbage token: 4401", ws_close_code("abc.def.ghi") == 4401)

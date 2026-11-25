@@ -161,4 +161,9 @@ async def doctor_patients(principal: Principal = Depends(require_role("doctor"))
     add_audit(session, "doctor.list_patients", "allow", actor_user_id=principal.user_id, actor_role="doctor",
               ip=principal.ip)
     await session.commit()
-    return ok([{**patient_dict(p, u), "scopes": g.scopes, "access_expires_at": g.expires_at} for p, u, g in rows])
+    best: dict = {}
+    for p, u, g in rows:  # several grants can exist for one patient (new QR, rescans): show the longest lasting one
+        if p.id not in best or g.expires_at > best[p.id][2].expires_at:
+            best[p.id] = (p, u, g)
+    ordered = sorted(best.values(), key=lambda t: t[2].created_at, reverse=True)
+    return ok([{**patient_dict(p, u), "scopes": g.scopes, "access_expires_at": g.expires_at} for p, u, g in ordered])

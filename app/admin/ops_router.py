@@ -424,9 +424,24 @@ def _rule_rows() -> list[dict]:
     return [{**r, **base} for r in rows]
 
 
+def _proc_rule_ids(p: dict) -> list[str]:
+    """The rule ids that can fire for this procedure, in the same id scheme the engine uses."""
+    ids = ["PROC-DATA-001", "PROC-DATA-002"]
+    if p["uses"]:
+        ids.append("PROC-ALG-001")
+    ids += [f"PROC-HOLD-{c[:3].upper()}" for c in p["hold"]]
+    ids += [f"PROC-COND-{c[:4].upper()}" for c in p["conditions"]]
+    if p["labs"]:
+        ids += ["PROC-LAB-001", "PROC-LAB-002", "PROC-LAB-003", "PROC-LAB-004"]
+    if p["laterality"]:
+        ids += ["PROC-SITE-001", "PROC-SITE-002"]
+    ids.append("PROC-SITE-003")
+    return sorted(set(ids))
+
+
 @router.get("/safety-rules")
 async def safety_rules(principal: Principal = Depends(admin_only())):
     """Read only view of the procedure catalogue and the rule ids. Nothing here is clinician reviewed, and every row says so."""
     procs = [{"id": p["id"], "name": p["name"], "category": p["category"], "uses": p["uses"], "hold": p["hold"], "conditions": p["conditions"],
-              "labs": p["labs"], "laterality": p["laterality"], "bleeding": p["bleeding"]} for p in PROCEDURES]
+              "labs": p["labs"], "laterality": p["laterality"], "bleeding": p["bleeding"], "rule_ids": _proc_rule_ids(p)} for p in PROCEDURES]
     return ok({"ruleset": RULESET, "procedures": procs, "rules": _rule_rows(), "labels": {"agents": AGENT_LABEL, "hold": HOLD_LABEL, "conditions": COND_LABEL, "labs": LAB_LABEL}})

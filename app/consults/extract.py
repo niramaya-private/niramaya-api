@@ -42,8 +42,9 @@ FOLLOW = re.compile(r"(?:review|follow[- ]?up|come back|see me)[^.]{0,30}?(?:aft
 STOP = re.compile(r"\b(stop|discontinue|do not take|no need of|avoid taking)\b", re.I)
 ADVICE = re.compile(r"\b(advise|advice|avoid|drink|rest|diet|exercise|walk|follow[- ]?up|review|come back|reduce|monitor|check)\b", re.I)
 FREQ = [
-    (re.compile(r"\b(thrice|three times|tds|tid|1-1-1|three times a day)\b", re.I), ["08:00", "14:00", "20:00"]),
-    (re.compile(r"\b(twice|two times|bd|bid|1-0-1|twice a day|morning and (?:night|evening))\b", re.I), ["08:00", "20:00"]),
+    (re.compile(r"\b(thrice|three times|3 times|3x|tds|tid|1-1-1|three times a day)\b", re.I), ["08:00", "14:00", "20:00"]),
+    (re.compile(r"\b(twice|two times|2 times|2x|bd|bid|1-0-1|twice a day|morning and (?:night|evening))\b", re.I), ["08:00", "20:00"]),
+    (re.compile(r"\b(four times|4 times|4x|qid|qds)\b", re.I), ["07:00", "12:00", "17:00", "22:00"]),
     (re.compile(r"\b(at night|bedtime|hs|0-0-1|night)\b", re.I), ["21:00"]),
     (re.compile(r"\b(once|od|1-0-0|once a day|daily|every morning|morning)\b", re.I), ["08:00"]),
 ]
@@ -62,8 +63,19 @@ def _days(n: int, unit: str) -> int:
 TEST_WORD = re.compile(r"\b(test|tests|scan|x-?ray|ultrasound|ecg|ekg|blood work|investigations?|get .{0,25} done|check(?:ed)? (?:your|the)? ?(?:levels?|count))\b", re.I)
 
 
+_WORDS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10", "twelve": "12",
+          "fourteen": "14", "fifteen": "15", "twenty": "20", "thirty": "30"}
+_NUM = re.compile(r"\b(" + "|".join(_WORDS) + r")\b", re.I)
+
+
+def _digits(text: str) -> str:
+    """'for five days' and 'after one week' are said, not typed. 'a week' means one week."""
+    text = _NUM.sub(lambda m: _WORDS[m.group(1).lower()], text)
+    return re.sub(r"\b(?:for|after|in|x)\s+(?:a|an)\s+(week|month)\b", lambda m: m.group(0).rsplit(None, 2)[0] + " 1 " + m.group(1), text, flags=re.I)  # not "times a day"
+
+
 def extract_rules(text: str) -> dict:
-    sents = _sentences(text)
+    sents = _sentences(_digits(text))
     complaints, diagnosis, advice, meds, tests = [], [], [], {}, []
     follow = None
     for s in sents:

@@ -22,7 +22,7 @@ from app.core.errors import Conflict, Forbidden, NotFound, ValidationError
 from app.db import engine, get_session, utcnow
 from app.drugs import knowledge
 from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
-from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, User)
+from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
 router = APIRouter(prefix="/api/admin", tags=["admin-ops"])
@@ -352,3 +352,33 @@ async def drug_lookup(q: str = Query(..., min_length=2, max_length=120), princip
     brands = (await session.scalars(select(DrugBrand).where(DrugBrand.brand_key.like(f"{knowledge.brand_key(q)[0]}%")).limit(8))).all() if knowledge.brand_key(q)[0] else []
     return ok({"curated": d.generic if d else None, "resolution": r and {"via": r["via"], "ingredients": [i["name"] for i in r["ingredients"]], "agreement": r["agreement"]},
                "brands": [{"brand": b.brand, "manufacturer": b.manufacturer, "price_inr": b.price_inr, "discontinued": b.discontinued, "ingredients": [f"{i['name']} {i.get('strength') or ''}".strip() for i in b.ingredients]} for b in brands]})
+
+
+# ---------- privacy requests ----------
+class Resolve(BaseModel):
+    outcome: str = Field(pattern="^(done|declined)$")
+    note: str = Field(min_length=5, max_length=300)
+
+
+@router.get("/privacy-requests")
+async def privacy_requests(status: str | None = Query(None, pattern="^(open|done|declined)$"), principal: Principal = Depends(admin_only()),
+                           session: AsyncSession = Depends(get_session)):
+    q = select(PrivacyRequest).order_by(PrivacyRequest.created_at.desc()).limit(100)
+    if status:
+        q = q.where(PrivacyRequest.status == status)
+    rows = (await session.scalars(q)).all()
+    return ok([{"id": r.id, "kind": r.kind, "patient_ref": str(r.patient_id)[:8], "patient_id": r.patient_id, "reason": r.reason, "status": r.status, "created_at": r.created_at,
+                "resolved_at": r.resolved_at, "resolution_note": r.resolution_note} for r in rows])
+
+
+@router.post("/privacy-requests/{req_id}/resolve")
+async def resolve_privacy(req_id: str, body: Resolve, principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    r = await session.get(PrivacyRequest, parse_id(req_id), with_for_update=True)
+    if r is None:
+        raise NotFound("REQUEST_NOT_FOUND", "No such request.")
+    if r.status != "open":
+        raise Conflict("REQUEST_DECIDED", f"This request is already {r.status}.")
+    r.status, r.resolved_by, r.resolution_note, r.resolved_at = body.outcome, principal.user_id, body.note.strip(), utcnow()
+    add_audit(session, "privacy.request_resolve", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="privacy_request", resource_id=str(r.id), patient_id=r.patient_id, details={"outcome": body.outcome})
+    await session.commit()
+    return ok({"id": r.id, "status": r.status})

@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import graph_sync, storage
+from app.agents import visit as visit_agent
 from app.careplan import service as careplan
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
@@ -179,6 +180,7 @@ async def sign(rx_id: str, body: SignIn, bg: BackgroundTasks, principal: Princip
               details={"number": rx.number, "alerts": len(result["alerts"]), "acknowledged": len(rx.acknowledgements or {})})
     await session.commit()
     bg.add_task(graph_sync.sync_patient, patient.id)
+    bg.add_task(visit_agent.create_for, rx.id)
     await hub.publish(principal.user_id, "prescription_signed", {"prescription_id": str(rx.id), "number": rx.number,
                                                                 "patient_id": str(patient.id)})
     rx, items = await service.load(session, rx.id)
@@ -192,6 +194,7 @@ async def void(rx_id: str, body: VoidIn, principal: Principal = Depends(doctor),
         raise Conflict("PRESCRIPTION_VOIDED", "This prescription is already voided.")
     rx.status, rx.voided_at, rx.void_reason = "voided", utcnow(), body.reason.strip()
     await careplan.void_items(session, rx.id)
+    await visit_agent.void_for(session, rx.id)
     add_audit(session, "prescription.void", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="prescription",
               resource_id=str(rx.id), patient_id=patient.id, ip=principal.ip, details={"number": rx.number})
     await session.commit()

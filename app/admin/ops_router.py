@@ -23,7 +23,7 @@ from app.db import engine, get_session, utcnow
 from app.drugs import knowledge
 from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
 from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS, HOLD, HOLD_LABEL, LAB_LABEL, PROCEDURES, RULESET
-from app.procedures.rules import MAX_LAB_AGE_DAYS
+from app.procedures.rules import HOLD_IDS, MAX_LAB_AGE_DAYS
 from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
@@ -408,14 +408,9 @@ def _rule_rows() -> list[dict]:
         {"id": "PROC-DATA-001", "kind": "DATA_MISSING", "severity": "not_checked", "text": "No allergy information on file. An empty list may mean nobody asked.", "applies_to": ["allergies"]},
         {"id": "PROC-DATA-002", "kind": "DATA_MISSING", "severity": "not_checked", "text": "No medicine list on file. Blood thinners and diabetes medicines change the plan.", "applies_to": ["medicines"]},
     ]
-    # The engine builds hold ids from the first three letters of the class, so anticoagulant and antiplatelet share PROC-HOLD-ANT.
-    # One row per id, listing every class it covers, so the console never shows the same id twice.
-    hold: dict[str, list[str]] = {}
-    for c in HOLD:
-        hold.setdefault(f"PROC-HOLD-{c[:3].upper()}", []).append(c)
-    rows += [{"id": rid, "kind": "HOLD_DRUG", "severity": "stop or check",
-              "text": " and ".join(HOLD_LABEL[c] for c in cs).capitalize() + " affects the procedure. Anticoagulants before a high or moderate bleeding procedure are a Stop, others a Check.", "applies_to": cs}
-             for rid, cs in hold.items()]
+    rows += [{"id": HOLD_IDS[c], "kind": "HOLD_DRUG", "severity": "stop or check",
+              "text": HOLD_LABEL[c].capitalize() + " affects the procedure. Anticoagulants before a high or moderate bleeding procedure are a Stop, others a Check.", "applies_to": [c]}
+             for c in HOLD]
     rows += [{"id": f"PROC-COND-{c[:4].upper()}", "kind": "CONDITION_RISK", "severity": "stop or check",
               "text": f"{COND_LABEL[c].capitalize()} raises the risk for the procedure. Review before going ahead.", "applies_to": [c]} for c in CONDITIONS]
     rows += [
@@ -435,7 +430,7 @@ def _proc_rule_ids(p: dict) -> list[str]:
     ids = ["PROC-DATA-001", "PROC-DATA-002"]
     if p["uses"]:
         ids.append("PROC-ALG-001")
-    ids += [f"PROC-HOLD-{c[:3].upper()}" for c in p["hold"]]
+    ids += [HOLD_IDS[c] for c in p["hold"]]
     ids += [f"PROC-COND-{c[:4].upper()}" for c in p["conditions"]]
     if p["labs"]:
         ids += ["PROC-LAB-001", "PROC-LAB-002", "PROC-LAB-003", "PROC-LAB-004"]

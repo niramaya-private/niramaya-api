@@ -4,6 +4,7 @@ from datetime import UTC, date, datetime
 from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS, HOLD, HOLD_LABEL, LAB_LABEL, LAB_WORDS, RULESET
 
 MAX_LAB_AGE_DAYS = 30
+HOLD_IDS = {"anticoagulant": "PROC-HOLD-ACO", "antiplatelet": "PROC-HOLD-APL", "nsaid": "PROC-HOLD-NSA", "metformin": "PROC-HOLD-MET", "sglt2": "PROC-HOLD-SGL", "steroid": "PROC-HOLD-STE", "insulin": "PROC-HOLD-INS"}
 SEV_ORDER = {"stop": 0, "check": 1, "info": 2, "not_checked": 3}
 
 
@@ -60,8 +61,8 @@ def evaluate(proc: dict, facts: dict, today: date | None = None) -> dict:
                 sev = "stop" if cls == "anticoagulant" and high_bleed else "check"
                 out.append(_f(f"hold.{cls}.{m['id']}", "HOLD_DRUG", sev,
                               f"{m['name']} {m.get('dose_text') or ''}: {HOLD_LABEL[cls]} to review before {proc['name'].lower()}".replace("  ", " "),
-                              f"Rule PROC-HOLD-{cls[:3].upper()}: {HOLD_LABEL[cls]} affects this procedure (bleeding risk {proc['bleeding']}). A written plan for the dose is needed.",
-                              f"PROC-HOLD-{cls[:3].upper()}", [{"type": "medication", "id": m["id"], "label": m["name"]}], ask=True, extra={"drug_class": cls}))
+                              f"Rule {HOLD_IDS[cls]}: {HOLD_LABEL[cls]} affects this procedure (bleeding risk {proc['bleeding']}). A written plan for the dose is needed.",
+                              HOLD_IDS[cls], [{"type": "medication", "id": m["id"], "label": m["name"]}], ask=True, extra={"drug_class": cls}))
 
     # conditions
     conds = [c for c in facts["conditions"] if c.get("status", "active") == "active"]

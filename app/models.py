@@ -277,3 +277,65 @@ class ConsultDraft(Base):
     confirmed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Phase 6: prescriptions and appointments ----
+class Prescription(Base):
+    __tablename__ = "prescriptions"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    number: Mapped[str | None] = mapped_column(String(24), unique=True, nullable=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    doctor_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    consult_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("consults.id", ondelete="SET NULL"), nullable=True)
+    status: Mapped[str] = mapped_column(String(8), default="draft", index=True)  # draft | signed | voided
+    diagnosis: Mapped[list] = mapped_column(JSON, default=list)
+    advice: Mapped[list] = mapped_column(JSON, default=list)
+    follow_up_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    language: Mapped[str] = mapped_column(String(5), default="en")
+    alerts: Mapped[list | None] = mapped_column(JSON, nullable=True)  # snapshot at signing
+    acknowledgements: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    pdf_key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    signed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    void_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PrescriptionItem(Base):
+    __tablename__ = "prescription_items"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    prescription_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("prescriptions.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(120))
+    generic: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    dose_text: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    times: Mapped[list] = mapped_column(JSON, default=list)
+    duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    food: Mapped[str | None] = mapped_column(String(14), nullable=True)
+    action: Mapped[str] = mapped_column(String(5), default="start")  # start | stop
+    instructions: Mapped[str | None] = mapped_column(String(300), nullable=True)
+
+
+class PrescriptionShare(Base):
+    __tablename__ = "prescription_shares"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    prescription_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("prescriptions.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    downloads: Mapped[int] = mapped_column(Integer, default=0)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Appointment(Base):
+    __tablename__ = "appointments"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    doctor_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    status: Mapped[str] = mapped_column(String(12), default="booked")  # booked | checked_in | done | no_show | cancelled
+    reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

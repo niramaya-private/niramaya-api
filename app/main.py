@@ -22,11 +22,22 @@ from app.documents.router import router as documents_router
 from app.hardware import admin as hw_admin
 from app.hardware import patient_qr
 from app.consults.router import router as consults_router
+from app.appointments.router import router as appointments_router
 from app.hardware.router import router as hw_router
+from app.prescriptions.router import router as rx_router
 from app.realtime.router import router as ws_router
 
 setup_logging()
 log = logging.getLogger("niramaya")
+
+
+async def _load_catalog():
+    """The drug catalog as a graph. Retries while Neo4j is still starting, then stops."""
+    from app.safety.graph import load_catalog
+    for _ in range(20):
+        if await load_catalog():
+            return
+        await asyncio.sleep(5)
 
 
 async def _purge_loop():
@@ -50,8 +61,10 @@ async def lifespan(app: FastAPI):
     await init_db()
     await storage.ensure_bucket()
     task = asyncio.create_task(_purge_loop())
+    catalog = asyncio.create_task(_load_catalog())
     yield
     task.cancel()
+    catalog.cancel()
     await graph.close()
     await engine.dispose()
 
@@ -63,5 +76,5 @@ app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
-          hw_router, ws_router, consults_router):
+          hw_router, ws_router, consults_router, rx_router, appointments_router):
     app.include_router(r)

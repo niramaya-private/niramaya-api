@@ -19,10 +19,12 @@ class AppError(Exception):
     code = "BAD_REQUEST"
 
     def __init__(self, code: str | None = None, message: str = "Something went wrong.",
-                 details: dict | list | None = None, headers: dict | None = None):
+                 details: dict | list | None = None, headers: dict | None = None, status: int | None = None):
         super().__init__(message)
         if code:
             self.code = code
+        if status:
+            self.status = status
         self.message = message
         self.details = details
         self.headers = headers or {}

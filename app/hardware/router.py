@@ -109,6 +109,22 @@ async def consult_start(body: ConsultStartIn, dev: DevicePrincipal = Depends(dev
     return ok({"consult_id": c.id, "live": True, "created": created})
 
 
+# Debug camera frames from a device built with the view option. Held in memory only, latest frame per device, never stored or audited as patient data.
+DEBUG_FRAMES: dict[str, dict] = {}
+MAX_DEBUG_JPEG = 200_000
+
+
+@router.post("/debug-frame", status_code=202)
+async def debug_frame(request: Request, frames: int = Query(0, ge=0), candidates: int = Query(0, ge=0, le=100), decoded: int = Query(0, ge=0),
+                      state: str = Query("", max_length=40), dev: DevicePrincipal = Depends(device_principal)):
+    body = await request.body()
+    if len(body) > MAX_DEBUG_JPEG or not body.startswith(b"\xff\xd8"):
+        raise Conflict("FRAME_INVALID", "That is not a small JPEG.")
+    import time
+    DEBUG_FRAMES[str(dev.device.id)] = {"jpg": body, "at": time.time(), "frames": frames, "candidates": candidates, "decoded": decoded, "state": state}
+    return ok({"stored": len(body)})
+
+
 @router.post("/audio-chunk", status_code=202)
 async def audio_chunk(request: Request, bg: BackgroundTasks, consult_id: str = Query(...),
                       seq: int = Query(..., ge=0, le=1_000_000), rate: int | None = Query(None),

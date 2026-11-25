@@ -101,3 +101,29 @@ async def revoke(device_id: str, principal: Principal = Depends(admin_only()),
                   resource_type="device", resource_id=str(dev.id), ip=principal.ip)
     await session.commit()
     return ok(d(dev))
+
+
+@router.get("/{device_id}/camera")
+async def camera_frame(device_id: str, principal: Principal = Depends(admin_only())):
+    """The latest debug frame a device sent (only devices built with the view option send them). Gone after a minute."""
+    import time
+
+    from fastapi.responses import Response
+
+    from app.hardware.router import DEBUG_FRAMES
+    f = DEBUG_FRAMES.get(str(parse_id(device_id)))
+    if f is None or time.time() - f["at"] > 60:
+        raise NotFound("NO_CAMERA_FRAME", "This device has not sent a camera frame in the last minute. It needs the view build.")
+    return Response(f["jpg"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/{device_id}/camera/status")
+async def camera_status(device_id: str, principal: Principal = Depends(admin_only())):
+    import time
+
+    from app.hardware.router import DEBUG_FRAMES
+    f = DEBUG_FRAMES.get(str(parse_id(device_id)))
+    if f is None:
+        return ok({"live": False})
+    age = time.time() - f["at"]
+    return ok({"live": age < 10, "age_s": round(age, 1), "frames": f["frames"], "candidates": f["candidates"], "decoded": f["decoded"], "state": f["state"]})

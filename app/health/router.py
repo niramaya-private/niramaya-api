@@ -8,6 +8,7 @@ from app import graph, storage
 from app.core.context import request_id_var
 from app.core.envelope import ok
 from app.db import engine
+from app.version import VERSION
 
 router = APIRouter(prefix="/api/health", tags=["health"])
 
@@ -29,7 +30,7 @@ async def _check(fn) -> dict:
 
 @router.get("/live")
 async def live():
-    return ok({"status": "up"})
+    return ok({"status": "up", "version": VERSION})
 
 
 @router.get("/ready")

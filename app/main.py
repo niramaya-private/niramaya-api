@@ -14,6 +14,7 @@ from app.core.middleware import DeviceBodyMiddleware, RequestContextMiddleware
 from app.db import engine, init_db
 from app.health.router import router as health_router
 from app.me.router import router as me_router
+from app.version import VERSION
 from app.patients.router import router as patients_router
 from app.patients.graph_router import router as graph_router
 from app.clinical import allergies, conditions, medications, vitals
@@ -54,7 +55,7 @@ async def lifespan(app: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="Niramaya API", version="0.1.0", lifespan=lifespan,
+app = FastAPI(title="Niramaya API", version=VERSION, lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
 app.add_middleware(DeviceBodyMiddleware)
 app.add_middleware(RequestContextMiddleware)

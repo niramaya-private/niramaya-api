@@ -78,7 +78,16 @@ async def run_check(session: AsyncSession, consult: Consult, patient: Patient, u
     open_q = {(q.finding_key, q.procedure) for q in (await session.scalars(select(PatientFlag).where(PatientFlag.patient_id == patient.id, PatientFlag.created_at > utcnow() - timedelta(hours=24)))).all()}
     for f in res["findings"]:
         if f["ask_patient"] and asked < 6 and (f["key"], proc["name"]) not in open_q:
-            session.add(PatientFlag(check_id=chk.id, patient_id=patient.id, finding_key=f["key"], question=question_for(f, proc["name"]), language=language, procedure=proc["name"]))
+            q = question_for(f, proc["name"])
+            local = None
+            if language != "en":  # machine translated, so the patient sees their own language. English stays as the fallback.
+                try:
+                    from app.providers import speech
+                    local, done = await speech.translate(q, "en", language)
+                    local = local if done else None
+                except Exception:
+                    local = None
+            session.add(PatientFlag(check_id=chk.id, patient_id=patient.id, finding_key=f["key"], question=q, question_local=(local or None), language=language, procedure=proc["name"]))
             asked += 1
     add_audit(session, "procedure.check", "allow", actor_user_id=user.id, actor_role="doctor", resource_type="procedure_check", resource_id=str(chk.id),
               patient_id=patient.id, details={"procedure": proc["name"], "summary": res["summary"], "counts": res["counts"]})

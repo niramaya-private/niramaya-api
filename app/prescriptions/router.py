@@ -97,6 +97,21 @@ async def from_consult(consult_id: str, principal: Principal = Depends(doctor), 
     return ok({**service.as_dict(rx, items), "created": True})
 
 
+@router.get("/consults/{consult_id}/prescription")
+async def of_consult(consult_id: str, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """The consult's prescription if there is one. Creating is a separate, deliberate POST."""
+    c = await consult_service.get_for_doctor(session, parse_id(consult_id), principal.user_id)
+    await authorize(session, principal, str(c.patient_id), "read", "prescription")
+    rx = await session.scalar(select(Prescription).where(Prescription.consult_id == c.id, Prescription.status != "voided")
+                              .order_by(Prescription.created_at.desc()))
+    if rx is None:
+        await session.commit()
+        return ok(None)  # nothing yet is not an error
+    rx, items = await service.load(session, rx.id)
+    await session.commit()
+    return ok(service.as_dict(rx, items))
+
+
 @router.post("/prescriptions", status_code=201)
 async def create(body: RxIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     if not body.patient_id:

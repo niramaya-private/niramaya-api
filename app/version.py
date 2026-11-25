@@ -1,2 +1,2 @@
 # Product version. Stays 0.x until the final thing is declared done. Format 0.PHASE.PATCH, mirrors niramaya-docs/VERSION.
-VERSION = "0.5.0"
+VERSION = "0.6.0"

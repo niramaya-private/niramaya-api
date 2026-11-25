@@ -1,0 +1,48 @@
+# Local stack. Mirrors the AWS host (niramaya-infra/deploy/docker-compose.yml): same images, same env names.
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: niramaya
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-niramaya}
+      POSTGRES_DB: niramaya
+    ports: ["5432:5432"]
+    volumes: [pg_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U niramaya"]
+      interval: 5s
+      retries: 20
+
+  neo4j:
+    image: neo4j:5-community
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-niramaya-dev}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 384m
+      NEO4J_server_memory_pagecache_size: 128m
+    ports: ["7474:7474", "7687:7687"]
+    volumes: [neo4j_data:/data]
+
+  s3:
+    image: adobe/s3mock:latest
+    environment:
+      COM_ADOBE_TESTING_S3MOCK_STORE_INITIAL_BUCKETS: ${S3_BUCKET:-niramaya-files-dev}
+      COM_ADOBE_TESTING_S3MOCK_STORE_RETAIN_FILES_ON_EXIT: "true"
+    ports: ["9090:9090"]
+    volumes: [s3_data:/s3mockroot]
+
+  api:
+    build: .
+    env_file: .env
+    ports: ["8000:8000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      neo4j: { condition: service_started }
+      s3: { condition: service_started }
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload", "--proxy-headers"]
+    volumes: ["./app:/srv/app", "./scripts:/srv/scripts"]
+
+volumes:
+  pg_data:
+  neo4j_data:
+  s3_data:

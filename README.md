@@ -1,11 +1,35 @@
 # niramaya-api
 
-FastAPI backend and system of record: auth, consent, consults, prescriptions, drug safety, cited RAG, patient graph.
-
-Part of the Niramaya capstone. Decision support only, synthetic data only. Workspace rules and skills live in niramaya-docs.
+FastAPI backend and system of record for the Niramaya capstone. Decision support only, synthetic data only.
 
 ## Stack
-Python 3.12, FastAPI, Postgres + pgvector, Neo4j, S3, Gemini, Sarvam.
+Python 3.12, FastAPI, SQLAlchemy (async), Postgres 16 + pgvector, Neo4j 5, S3 (adobe/s3mock locally), Gemini and Sarvam (later phases).
 
-## Run
-Not scaffolded yet. Phase 1 adds docker compose and the API skeleton.
+## Run locally
+```
+cp .env.example .env
+docker compose up -d --build
+docker compose exec api python -m scripts.seed
+```
+API at http://localhost:8000/api, docs at http://localhost:8000/api/docs. Everything is under the `/api` prefix, as on AWS.
+
+Seeded logins (request a code at `/api/auth/otp/request`, the code is returned as `dev_code` while `OTP_RETURN_CODE=true`):
+`doctor@niramaya.demo`, `admin@niramaya.demo`, `desk@niramaya.demo`, `ravi.kumar@niramaya.demo`.
+
+## Verify (no unit tests, phase scripts instead)
+```
+docker compose exec api python -m scripts.verify_phase1   # 65 checks: errors, OTP, tokens, roles, audit, races
+./scripts/verify_failures.sh                              # stops neo4j and postgres, checks 503s and recovery
+```
+
+## Conventions
+- One envelope: `{data, error: {code, message, details?}, meta: {request_id}}`. Stable UPPER_SNAKE codes.
+- Every response carries `X-Request-Id`. Unhandled errors return `INTERNAL_ERROR` with no internals leaked. Unreachable dependencies return 503 `DEPENDENCY_UNAVAILABLE` with `Retry-After`.
+- Config only from env vars named like the SSM parameters. Outside `ENV=dev` the app refuses to start on the default `JWT_SECRET`.
+- OTP: 30 s resend gap, 10 per hour, 5 wrong attempts lock the code. Refresh tokens rotate, and reusing an old one revokes the whole session family.
+
+## Error codes so far
+`AUTH_REQUIRED`, `TOKEN_INVALID`, `TOKEN_EXPIRED`, `ACCOUNT_DISABLED`, `FORBIDDEN`, `REFRESH_INVALID`, `REFRESH_EXPIRED`, `REFRESH_REUSED`, `OTP_NOT_REQUESTED`, `OTP_INVALID`, `OTP_EXPIRED`, `OTP_LOCKED`, `OTP_TOO_SOON`, `OTP_HOURLY_LIMIT`, `OTP_DELIVERY_NOT_CONFIGURED`, `INVALID_IDENTIFIER`, `INVALID_JSON`, `VALIDATION_ERROR`, `NOT_FOUND`, `METHOD_NOT_ALLOWED`, `NOT_READY`, `DEPENDENCY_UNAVAILABLE`, `DATABASE_UNAVAILABLE`, `INTERNAL_ERROR`.
+
+## Deploy
+Images are pushed to ECR and run by `niramaya-infra`. Build with `docker buildx build --platform linux/arm64 ...`.

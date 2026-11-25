@@ -1,0 +1,53 @@
+import asyncio
+import logging
+from datetime import UTC, datetime
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase
+
+from app.config import get_settings
+
+log = logging.getLogger("niramaya.db")
+
+
+def utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+engine = create_async_engine(
+    get_settings().async_database_url, pool_pre_ping=True, pool_size=5, max_overflow=5,
+    connect_args={"timeout": 5, "command_timeout": 30},
+)
+SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def get_session():
+    async with SessionLocal() as session:
+        try:
+            yield session
+        except BaseException:
+            await session.rollback()
+            raise
+
+
+async def init_db(retries: int = 30, delay: float = 2.0) -> None:
+    """Wait for Postgres, enable pgvector, create tables. Raises after the retries run out."""
+    import app.models  # noqa: F401  (register tables)
+
+    last: Exception | None = None
+    for attempt in range(1, retries + 1):
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                await conn.run_sync(Base.metadata.create_all)
+            return
+        except Exception as exc:  # connection refused, starting up, and so on
+            last = exc
+            log.warning("database not ready (attempt %s/%s): %s", attempt, retries, type(exc).__name__)
+            await asyncio.sleep(delay)
+    raise RuntimeError("database never became ready") from last

@@ -18,13 +18,13 @@ router = APIRouter(prefix="/api", tags=["qr"])
 
 
 class QrIn(BaseModel):
-    scopes: list[str] = Field(default=["read", "write"], min_length=1, max_length=2)
+    scopes: list[str] = Field(default=["read", "write"], min_length=1, max_length=3)
     duration_minutes: int = Field(default=120, ge=5, le=480, description="How long the doctor keeps access after scanning")
 
     @field_validator("scopes")
     @classmethod
     def _s(cls, v):
-        bad = set(v) - {"read", "write"}
+        bad = set(v) - {"read", "write", "record"}
         if bad:
             raise ValueError(f"unknown scopes: {', '.join(sorted(bad))}")
         return sorted(set(v))

@@ -9,6 +9,7 @@ from app.models import Patient, User
 
 STAFF = [
     ("doctor@niramaya.demo", "doctor", "Dr. Asha Rao"),
+    ("doctor2@niramaya.demo", "doctor", "Dr. Vikram Shah"),
     ("admin@niramaya.demo", "admin", "Admin Demo"),
     ("desk@niramaya.demo", "frontdesk", "Front Desk"),
 ]
@@ -33,7 +34,7 @@ async def main() -> None:
             uid = await s.scalar(select(User.id).where(User.identifier == ident))
             await s.execute(pg_insert(Patient).values(user_id=uid).on_conflict_do_nothing(index_elements=["user_id"]))
         await s.commit()
-    print("seeded: 3 staff, 3 patients")
+    print("seeded: 4 staff, 3 patients")
 
 
 if __name__ == "__main__":

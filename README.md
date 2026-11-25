@@ -16,13 +16,8 @@ API at http://localhost:8000/api, docs at http://localhost:8000/api/docs. Everyt
 Seeded logins (request a code at `/api/auth/otp/request`, the code is returned as `dev_code` while `OTP_RETURN_CODE=true`):
 `doctor@niramaya.demo`, `admin@niramaya.demo`, `desk@niramaya.demo`, `ravi.kumar@niramaya.demo`.
 
-## Verify (no unit tests, phase scripts instead)
-```
-docker compose exec api python -m scripts.verify_phase1   # 65 checks: errors, OTP, tokens, roles, audit, races
-docker compose exec api python -m scripts.verify_phase2   # 128 checks: consent gate, clinical data, vitals, documents, labs, graph
-docker compose exec api python -m scripts.verify_phase3   # 74 checks: QR, device signing, scan to live event, capture, websocket
-./scripts/verify_failures.sh                              # stops neo4j, postgres and storage, checks 503s, clean failure and recovery (21 checks)
-```
+## Checking your work
+There are no test suites in this repo on purpose. Run the stack, then exercise the feature for real: curl against `http://localhost:8000/api`, the browser for the web app, the device simulator in niramaya-firmware for the desk device. `docker compose exec -T api python -m scripts.seed_demo` creates the demo story and prints a device id, secret and QR.
 
 ## Conventions
 - One envelope: `{data, error: {code, message, details?}, meta: {request_id}}`. Stable UPPER_SNAKE codes.

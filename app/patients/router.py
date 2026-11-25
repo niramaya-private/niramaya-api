@@ -77,13 +77,13 @@ async def patch_patient(patient_id: str, body: PatientPatch, principal: Principa
 # ---- consent grants, managed by the patient ----
 class GrantIn(BaseModel):
     grantee: str = Field(min_length=3, max_length=160, description="Doctor's email or phone")
-    scopes: list[str] = Field(default=["read"], min_length=1, max_length=2)
+    scopes: list[str] = Field(default=["read"], min_length=1, max_length=3)
     duration_minutes: int = Field(default=60, ge=5, le=7 * 24 * 60)
 
     @field_validator("scopes")
     @classmethod
     def _scopes(cls, v):
-        bad = set(v) - {"read", "write"}
+        bad = set(v) - {"read", "write", "record"}
         if bad:
             raise ValueError(f"unknown scopes: {', '.join(sorted(bad))}")
         return sorted(set(v))

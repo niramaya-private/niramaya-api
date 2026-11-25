@@ -8,9 +8,21 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from scripts._lib import BASE, login
+import os
+
+BASE = os.environ.get("BASE", "http://localhost:8000")
 
 c = httpx.Client(base_url=BASE, timeout=30)
+
+
+def login(client: httpx.Client, identifier: str) -> dict:
+    """Sign in through the real OTP flow (needs OTP_RETURN_CODE=true, which is the demo default)."""
+    code = client.post("/api/auth/otp/request", json={"identifier": identifier}).json()["data"]["dev_code"]
+    d = client.post("/api/auth/otp/verify", json={"identifier": identifier, "code": code}).json()["data"]
+    d["h"] = {"Authorization": f"Bearer {d['access_token']}"}
+    return d
+
+
 u = uuid.uuid4().hex[:6]
 P = login(c, f"sita.{u}@example.com")
 A = login(c, "admin@niramaya.demo")
@@ -30,5 +42,5 @@ c.post("/api/patients/me/vitals/batch", headers=ph, json={"items": items})
 report = b"Hemoglobin 11.2 g/dL (12.0-15.5)\nGlucose Fasting 148 mg/dL (70-99)\nHbA1c 7.9 %\nCreatinine 0.9 mg/dL (0.6-1.2)\n"
 c.post("/api/patients/me/documents", headers=ph, files={"file": ("lab-report.txt", report, "text/plain")})
 dev = c.post("/api/admin/devices", headers=A["h"], json={"name": f"Desk {u}", "doctor": "doctor@niramaya.demo"}).json()["data"]
-qr = c.post("/api/patients/me/qr", headers=ph, json={}).json()["data"]["qr_string"]
+qr = c.post("/api/patients/me/qr", headers=ph, json={"scopes": ["read", "write", "record"]}).json()["data"]["qr_string"]
 print(json.dumps({"patient_login": f"sita.{u}@example.com", "device_id": dev["id"], "device_secret": dev["secret"], "qr": qr}))

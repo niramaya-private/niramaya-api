@@ -1,5 +1,5 @@
 """Endpoints called by the desk device. All of them need a valid HMAC signature."""
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Query, Request, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -7,7 +7,11 @@ from app.audit.service import add_audit
 from app.core.envelope import ok
 from app.core.errors import Conflict, Forbidden
 from app.db import get_session
+from app.consults import service as consults
 from app.documents import service as docs
+from app.models import User
+from app.core.errors import NotFound
+from app.clinical.common import parse_id
 from app.hardware import qr as qrsvc
 from app.hardware.device_auth import DevicePrincipal, device_principal
 from app.hardware.scan import scan
@@ -77,3 +81,54 @@ async def document_capture(bg: BackgroundTasks, qr_string: str = Form(..., max_l
     await hub.publish(doctor_id, "document_captured", {"patient_id": str(patient.id), "document_id": str(doc.id),
                                                        "name": user.name})
     return ok({"document_id": doc.id, "status": doc.status})
+
+
+class ConsultStartIn(QrIn):
+    language: str | None = Field(default=None, max_length=5)
+
+
+@router.post("/consult-start")
+async def consult_start(body: ConsultStartIn, dev: DevicePrincipal = Depends(device_principal),
+                        session: AsyncSession = Depends(get_session)):
+    """Start recording. Needs the patient's `record` consent from their QR. Safe to call twice."""
+    doctor_id = _doctor(dev)
+    qr, patient, user = await qrsvc.resolve_qr(session, body.qr_string)
+    for scope in ("write", "record"):
+        if await active_grant(session, patient.id, doctor_id, scope) is None:
+            add_audit(session, "hardware.consult_start", "deny", actor_role="device", patient_id=patient.id, ip=dev.ip,
+                      details={"device": dev.device.name, "reason": f"missing {scope}"})
+            await session.commit()
+            raise Forbidden("CONSENT_REQUIRED", "The patient has not agreed to recording.", {"missing": scope})
+    c, created = await consults.start(session, patient, doctor_id, source="device", device_id=dev.device.id,
+                                      language=body.language if body.language in (None, "en", "hi", "ml", "ta", "te", "kn", "bn", "mr") else None)
+    add_audit(session, "hardware.consult_start", "allow", actor_role="device", resource_type="consult",
+              resource_id=str(c.id), patient_id=patient.id, ip=dev.ip, details={"device": dev.device.name, "new": created})
+    await session.commit()
+    if created:
+        await consults.announce_started(c, user.name)
+    return ok({"consult_id": c.id, "live": True, "created": created})
+
+
+@router.post("/audio-chunk", status_code=202)
+async def audio_chunk(request: Request, bg: BackgroundTasks, consult_id: str = Query(...),
+                      seq: int = Query(..., ge=0, le=1_000_000), rate: int | None = Query(None),
+                      fmt: str | None = Query(None), dev: DevicePrincipal = Depends(device_principal),
+                      session: AsyncSession = Depends(get_session)):
+    """One 16 kHz mono PCM16 chunk. Consent is re-checked every time, so a cancelled QR stops recording at the next chunk.
+    Any 4xx means the device must stop recording."""
+    doctor_id = _doctor(dev)
+    c = await session.get(consults.Consult, parse_id(consult_id))
+    if c is None or c.doctor_user_id != doctor_id:
+        raise NotFound("CONSULT_NOT_FOUND", "No such consult.")
+    consults.require_active(c)
+    if await active_grant(session, c.patient_id, doctor_id, "record") is None:
+        add_audit(session, "hardware.audio_chunk", "deny", actor_role="device", patient_id=c.patient_id, ip=dev.ip,
+                  details={"device": dev.device.name, "reason": "record consent ended"})
+        await session.commit()
+        raise Forbidden("CONSENT_REQUIRED", "Recording consent has ended. Stop recording.")
+    body = await request.body()
+    consults.validate_chunk(rate, fmt, body)
+    dup, waiting = await consults.ingest_chunk(session, c, seq, body)
+    if waiting >= consults.WINDOW:
+        bg.add_task(consults.transcribe_window, c.id)
+    return ok({"duplicate": dup, "waiting": waiting})

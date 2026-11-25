@@ -26,7 +26,7 @@ async def authorize(session: AsyncSession, principal: Principal, patient_key: st
     patient: only their own record. doctor: needs an active grant with the scope. admin and frontdesk: no
     clinical access. Denials are audited (and committed) before raising. Non-self reads and all writes are audited.
     """
-    action = f"patient.{'write' if scope == 'write' else 'read'}.{resource}"
+    action = f"patient.{'write' if scope in ('write', 'record') else 'read'}.{resource}"
 
     if patient_key == "me":
         if principal.role != "patient":
@@ -34,7 +34,7 @@ async def authorize(session: AsyncSession, principal: Principal, patient_key: st
         patient = await session.scalar(select(Patient).where(Patient.user_id == principal.user_id))
         if patient is None:
             raise NotFound("PATIENT_NOT_FOUND", "No patient record for this account.")
-        if scope == "write":
+        if scope in ("write", "record"):
             add_audit(session, action, "allow", actor_user_id=principal.user_id, actor_role=principal.role,
                       resource_type=resource, patient_id=patient.id, ip=principal.ip)
         return patient

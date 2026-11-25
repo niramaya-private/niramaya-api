@@ -49,4 +49,24 @@ PY
 out=$(echo "$out" | tail -1)
 chk "unhandled error is 500 INTERNAL_ERROR, no leak, has request id" "$out" "500 INTERNAL_ERROR False True"
 
+
+echo "phase 2: neo4j down"
+docker compose stop neo4j >/dev/null
+out=$(docker compose exec -T api python -m scripts.fail_probe neo4j 2>&1 | grep -E '^(write|graph|reads)')
+chk "writes still succeed" "$(echo "$out" | grep write_with | cut -d' ' -f2)" 201
+chk "graph route is 503 GRAPH_UNAVAILABLE" "$(echo "$out" | grep graph_when | cut -d' ' -f2-)" "503 GRAPH_UNAVAILABLE"
+chk "reads still work" "$(echo "$out" | grep reads_still | cut -d' ' -f2)" 200
+docker compose start neo4j >/dev/null
+for i in $(seq 1 40); do [ "$(code $B/api/health/ready)" = 200 ] && break; sleep 3; done
+
+echo "phase 2: storage down"
+docker compose stop s3 >/dev/null
+out=$(docker compose exec -T api python -m scripts.fail_probe s3 2>&1 | grep -E '^(upload|documents|other)')
+chk "upload is 503 STORAGE_UNAVAILABLE" "$(echo "$out" | grep upload_with | cut -d' ' -f2-)" "503 STORAGE_UNAVAILABLE"
+chk "no half-created document left behind" "$(echo "$out" | grep documents_left | cut -d' ' -f2)" 0
+chk "other routes unaffected" "$(echo "$out" | grep other_routes | cut -d' ' -f2)" 200
+docker compose start s3 >/dev/null
+for i in $(seq 1 40); do [ "$(code $B/api/health/ready)" = 200 ] && break; sleep 3; done
+chk "ready recovers after storage returns" "$(code $B/api/health/ready)" 200
+
 echo; echo "$pass passed, $fail failed"; [ $fail -eq 0 ]

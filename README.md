@@ -19,7 +19,8 @@ Seeded logins (request a code at `/api/auth/otp/request`, the code is returned a
 ## Verify (no unit tests, phase scripts instead)
 ```
 docker compose exec api python -m scripts.verify_phase1   # 65 checks: errors, OTP, tokens, roles, audit, races
-./scripts/verify_failures.sh                              # stops neo4j and postgres, checks 503s and recovery
+docker compose exec api python -m scripts.verify_phase2   # 128 checks: consent gate, clinical data, vitals, documents, labs, graph
+./scripts/verify_failures.sh                              # stops neo4j, postgres and storage, checks 503s, clean failure and recovery (21 checks)
 ```
 
 ## Conventions
@@ -33,3 +34,6 @@ docker compose exec api python -m scripts.verify_phase1   # 65 checks: errors, O
 
 ## Deploy
 Images are pushed to ECR and run by `niramaya-infra`. Build with `docker buildx build --platform linux/arm64 ...`.
+
+## Consent model
+Doctors only see a patient while the patient has an active, unexpired grant with the right scope (`read`, `write`). Admin and front desk have no clinical access. Denials and all writes are audited. Machine output (lab values from OCR) stays `draft` until a doctor confirms it.

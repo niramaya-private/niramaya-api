@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.drugs.catalog import CONDITION_RULES, CROSS_ALLERGY, INTERACTIONS, Drug, find_drug, matches
+from app.drugs import knowledge
 from app.models import Allergy, Condition, LabResult, Medication
 from app.safety import graph as cat_graph
 
@@ -85,9 +86,24 @@ async def check(session: AsyncSession, patient_id, items: list[Item]) -> dict:
     active = [d for d in (find_drug(n) for n in ctx["active"]) if d and d.generic not in stopping]
     new = [d for _, d in proposed if d]
 
+    resolved: dict[str, dict] = {}   # medicines outside the curated catalog that the brand list could name
+    coverage: list[dict] = []
     for it, d in proposed:
         if d is None:
-            alerts.append(_alert("UNKNOWN_DRUG", "warning", it.name, "This medicine is not in the safety catalog, so it was not checked.", ack=True))
+            r = await knowledge.resolve(session, it.name)
+            if r:
+                resolved[it.name] = r
+                names = " + ".join(i["name"] for i in r["ingredients"])
+                how = {"exact": "this brand", "family": "this brand name (other strengths)", "ingredient": "its ingredient name"}[r["via"]]
+                alerts.append(_alert("UNREVIEWED_DRUG", "warning", it.name, f"Not in the curated safety catalog. Matched by {how} to {names} from a public Indian brand list that no clinician has reviewed. "
+                                     "Interactions and allergy families were checked. Dose limits and condition rules were NOT checked."
+                                     + (" Products with this name contain different ingredients, so confirm what the patient is given." if r["agreement"] < 0.6 else ""), ack=False))
+                coverage.append({"drug": it.name, "level": "partial", "via": r["via"], "ingredients": [i["name"] for i in r["ingredients"]], "agreement": r["agreement"]})
+            else:
+                alerts.append(_alert("UNKNOWN_DRUG", "warning", it.name, "This medicine is not in the safety catalog and the brand list does not know it, so it was NOT checked.", ack=True))
+                coverage.append({"drug": it.name, "level": "none", "via": None, "ingredients": []})
+        else:
+            coverage.append({"drug": it.name, "level": "full", "via": "catalog", "ingredients": [d.generic]})
         if not it.dose_text or not it.times:
             alerts.append(_alert("INCOMPLETE", "warning", it.name, "Dose and how often are needed before signing.", ack=False, block=True))
     for it, d in proposed:
@@ -142,6 +158,11 @@ async def check(session: AsyncSession, patient_id, items: list[Item]) -> dict:
     for f in found:
         alerts.append(_alert("INTERACTION", f["severity"], f["a"], f["effect"], f["b"]))
 
+    imported_used = False
+    if resolved or new:
+        ext, imported_used = await _imported_checks(session, ctx, proposed, resolved, active, new, stopping, found)
+        alerts.extend(ext)
+
     classes = {d.cls for d in pool}
     if ({"acei", "arb"} & classes) and "nsaid" in classes and ({"thiazide", "loop_diuretic"} & classes) \
             and any(d.cls in ("nsaid", "acei", "arb", "thiazide", "loop_diuretic") for d in new):
@@ -150,5 +171,59 @@ async def check(session: AsyncSession, patient_id, items: list[Item]) -> dict:
     uniq = {a.key: a for a in alerts}
     ordered = sorted(uniq.values(), key=lambda a: (-RANK[a.severity], a.drug))
     return {"alerts": [a.as_dict() for a in ordered], "engine": engine,
-            "checked": [d.generic for d in new], "active": [d.generic for d in active],
+            "checked": [d.generic for d in new], "active": [d.generic for d in active], "coverage": coverage,
+            "sources": ([{"name": "DDInter 2.0", "licence": "CC BY-NC-SA 4.0, non-commercial", "status": "public data, not reviewed", "url": "https://ddinter2.scbdd.com"}] if imported_used else []),
             "disclaimer": "Illustrative dataset for a prototype. Not clinical grade. A doctor decides."}
+
+
+SEV_MAP = {"major": ("critical", True), "moderate": ("warning", False), "minor": ("info", False)}
+
+
+async def _imported_checks(session, ctx, proposed, resolved, active, new, stopping, curated_found):
+    """Interactions from the imported public table and allergy families for medicines outside the curated catalog.
+    Everything here is flagged as unreviewed. Returns (alerts, whether the imported data answered anything)."""
+    out: list[Alert] = []
+    new_items: list[tuple[str, set[str]]] = [(d.generic, set(knowledge.curated_keys(d.generic))) for d in new]
+    for it, d in proposed:
+        if d is None and it.name in resolved:
+            new_items.append((it.name, {i["key"] for i in resolved[it.name]["ingredients"]}))
+    active_items: list[tuple[str, set[str]]] = []
+    for name in ctx["active"]:
+        d = find_drug(name)
+        if d is not None:
+            if d.generic not in stopping:
+                active_items.append((d.generic, set(knowledge.curated_keys(d.generic))))
+        else:
+            r = await knowledge.resolve(session, name)
+            if r:
+                active_items.append((name, {i["key"] for i in r["ingredients"]}))
+    done = {frozenset((f["a"], f["b"])) for f in curated_found}
+    pairs: dict[tuple[str, str], tuple[str, str]] = {}
+    for i, (an, ak) in enumerate(new_items):
+        for bn, bk in new_items[i + 1:] + active_items:
+            if an == bn or frozenset((an, bn)) in done:
+                continue
+            for x in ak:
+                for y in bk:
+                    if x != y:
+                        pairs[tuple(sorted((x, y)))] = (an, bn)
+    hits = await knowledge.pair_severities(session, set(pairs))
+    for key, (an, bn) in pairs.items():
+        h = hits.get(key)
+        if h and h["severity"] in SEV_MAP:
+            sev, ack = SEV_MAP[h["severity"]]
+            out.append(_alert("IMPORTED_INTERACTION", sev, an, f"{h['a']} and {h['b']}: listed as a {h['severity']} interaction in DDInter 2.0, a public database that no clinician here has reviewed. "
+                              "Check a trusted reference before prescribing.", bn, ack=ack))
+    for it, d in proposed:
+        r = resolved.get(it.name) if d is None else None
+        if not r:
+            continue
+        for ing in r["ingredients"]:
+            fam = knowledge.family_of(ing["key"])
+            for sub in ctx["allergies"]:
+                af = knowledge.allergy_family(sub)
+                if sub.strip().lower() == ing["key"] or (af and af == fam):
+                    out.append(_alert("ALLERGY", "critical", it.name, f"The patient is allergic to {sub}. {it.name} contains {ing['name']}, a {fam or 'matching'} medicine. Matched from an unreviewed brand list.", sub))
+                elif af == "penicillin" and fam == "cephalosporin":
+                    out.append(_alert("CROSS_ALLERGY", "warning", it.name, f"The patient is allergic to {sub}. {ing['name']} is a cephalosporin, which rarely reacts with penicillin allergy. Matched from an unreviewed brand list.", sub))
+    return out, bool(hits)

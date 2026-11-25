@@ -462,3 +462,54 @@ class ClinicSetting(Base):
     value: Mapped[dict] = mapped_column(JSON)
     updated_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Phase 14: drug knowledge (imported, unreviewed) ----
+class DrugBrand(Base):
+    """An Indian brand and what is in it. Imported from a public dataset, never reviewed by a clinician."""
+    __tablename__ = "drug_brands"
+    id: Mapped[int] = mapped_column(BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True)
+    brand: Mapped[str] = mapped_column(String(200))
+    brand_key: Mapped[str] = mapped_column(String(200), index=True)   # lowercase, no form or strength words
+    first_token: Mapped[str] = mapped_column(String(80), index=True)
+    manufacturer: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    pack: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    price_inr: Mapped[float | None] = mapped_column(Float, nullable=True)
+    discontinued: Mapped[bool] = mapped_column(Boolean, default=False)
+    ingredients: Mapped[list] = mapped_column(JSON)                    # [{"key": "amoxicillin", "name": "Amoxycillin", "strength": "500mg"}]
+    import_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+
+
+class DrugPair(Base):
+    """A drug drug interaction between two ingredient keys, a_key < b_key."""
+    __tablename__ = "drug_pairs"
+    a_key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    b_key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    a_name: Mapped[str] = mapped_column(String(120))
+    b_name: Mapped[str] = mapped_column(String(120))
+    severity: Mapped[str] = mapped_column(String(10))   # major | moderate | minor | unknown
+    import_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+Index("ix_drug_pairs_b", DrugPair.b_key)
+
+
+class DrugImport(Base):
+    __tablename__ = "drug_imports"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    kind: Mapped[str] = mapped_column(String(12))        # brands | pairs
+    source: Mapped[str] = mapped_column(String(80))
+    licence: Mapped[str] = mapped_column(String(120))
+    attribution: Mapped[str] = mapped_column(String(300))
+    file_sha256: Mapped[str] = mapped_column(String(64))
+    rows: Mapped[int] = mapped_column(Integer)
+    skipped: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="unreviewed")
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DrugIngredient(Base):
+    __tablename__ = "drug_ingredients"
+    key: Mapped[str] = mapped_column(String(120), primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    brands: Mapped[int] = mapped_column(Integer, default=0)

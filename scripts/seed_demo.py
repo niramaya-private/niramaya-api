@@ -25,7 +25,6 @@ def login(client: httpx.Client, identifier: str) -> dict:
 
 u = uuid.uuid4().hex[:6]
 P = login(c, f"sita.{u}@example.com")
-A = login(c, "admin@niramaya.demo")
 ph = P["h"]
 c.patch("/api/me", headers=ph, json={"name": "Sita Verma", "preferred_language": "hi"})
 c.patch("/api/patients/me", headers=ph, json={"date_of_birth": "1982-03-09", "sex": "female", "blood_group": "B+"})
@@ -41,6 +40,30 @@ items += [{"type": "blood_pressure", "value": 152, "value2": 96, "measured_at": 
 c.post("/api/patients/me/vitals/batch", headers=ph, json={"items": items})
 report = b"Hemoglobin 11.2 g/dL (12.0-15.5)\nGlucose Fasting 148 mg/dL (70-99)\nHbA1c 7.9 %\nCreatinine 0.9 mg/dL (0.6-1.2)\n"
 c.post("/api/patients/me/documents", headers=ph, files={"file": ("lab-report.txt", report, "text/plain")})
-dev = c.post("/api/admin/devices", headers=A["h"], json={"name": f"Desk {u}", "doctor": "doctor@niramaya.demo"}).json()["data"]
+
+
+def register_device(name: str, doctor_identifier: str) -> dict:
+    """Admin routes need an authenticator code, so local seeding writes the device directly (same shape the admin API stores)."""
+    import asyncio
+    import secrets
+
+    from sqlalchemy import select
+
+    from app.core.crypto import encrypt
+    from app.db import SessionLocal
+    from app.models import Device, User
+
+    async def go() -> dict:
+        async with SessionLocal() as s:
+            doc = await s.scalar(select(User).where(User.identifier == doctor_identifier))
+            secret = secrets.token_hex(32)
+            d = Device(name=name, secret_enc=encrypt(secret), doctor_user_id=doc.id if doc else None)
+            s.add(d)
+            await s.commit()
+            return {"id": str(d.id), "secret": secret}
+    return asyncio.run(go())
+
+
+dev = register_device(f"Desk {u}", "doctor@niramaya.demo")
 qr = c.post("/api/patients/me/qr", headers=ph, json={"scopes": ["read", "write", "record"]}).json()["data"]["qr_string"]
 print(json.dumps({"patient_login": f"sita.{u}@example.com", "device_id": dev["id"], "device_secret": dev["secret"], "qr": qr}))

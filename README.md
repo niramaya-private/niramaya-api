@@ -36,3 +36,6 @@ Doctors only see a patient while the patient has an active, unexpired grant with
 
 ## QR and devices
 Patients make a QR with the scopes and duration they choose. A registered, signed desk device scans it, the assigned doctor gets a time-limited grant and a live WebSocket event. See the `device-protocol` skill in niramaya-docs. A stdlib-only device simulator lives in niramaya-firmware/tools/sim_device.py and was cross-checked against the API from the host.
+
+## Indian drug data (optional, large)
+`docker compose exec -T api python -m scripts.import_drugs --dir /tmp/drugdata` loads about 254k Indian brands (junioralive/Indian-Medicine-Dataset, `brands.csv`) and the DDInter 2.0 interaction files (`dd_*.csv`, https://ddinter2.scbdd.com/download/, CC BY-NC-SA 4.0, non-commercial). Copy the files into the container first (`docker cp`). The data is public and unreviewed, never committed, and the safety check labels everything from it as partly checked.

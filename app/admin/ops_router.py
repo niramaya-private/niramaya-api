@@ -20,7 +20,9 @@ from app.core.deps import Principal, admin_only
 from app.core.envelope import ok
 from app.core.errors import Conflict, Forbidden, NotFound, ValidationError
 from app.db import engine, get_session, utcnow
-from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, Patient, User)
+from app.drugs import knowledge
+from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
+from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, User)
 from app.version import VERSION
 
 router = APIRouter(prefix="/api/admin", tags=["admin-ops"])
@@ -325,3 +327,28 @@ async def system(principal: Principal = Depends(admin_only())):
     s = get_settings()
     return ok({"version": VERSION, "env": s.env, "postgres": await ping(pg), "neo4j": await ping(graph.ping), "storage": await ping(storage.ping),
                "providers": {"gemini": bool(s.gemini_api_key), "sarvam": bool(s.sarvam_api_key), "cartesia": bool(s.cartesia_api_key), "tts": s.tts_provider}})
+
+
+# ---------- drug knowledge ----------
+@router.get("/drugs/coverage")
+async def drug_coverage(principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    sev = dict((await session.execute(select(DrugPair.severity, func.count()).group_by(DrugPair.severity))).all())
+    imports = (await session.scalars(select(DrugImport).order_by(DrugImport.imported_at.desc()).limit(20))).all()
+    return ok({
+        "curated": {"drugs": len(DRUGS), "interaction_rules": len(INTERACTIONS), "status": "hand written for the prototype, not reviewed"},
+        "brands": await session.scalar(select(func.count()).select_from(DrugBrand)) or 0,
+        "ingredients": await session.scalar(select(func.count()).select_from(DrugIngredient)) or 0,
+        "interaction_pairs": sum(sev.values()), "pairs_by_severity": sev,
+        "imports": [{"id": i.id, "kind": i.kind, "source": i.source, "licence": i.licence, "attribution": i.attribution, "rows": i.rows, "skipped": i.skipped,
+                     "status": i.status, "imported_at": i.imported_at, "file_sha256": i.file_sha256[:12]} for i in imports],
+        "note": "Imported data is public and unreviewed. Dose limits, pregnancy and kidney rules exist only for the curated drugs.",
+    })
+
+
+@router.get("/drugs/lookup")
+async def drug_lookup(q: str = Query(..., min_length=2, max_length=120), principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    d = find_drug(q)
+    r = await knowledge.resolve(session, q)
+    brands = (await session.scalars(select(DrugBrand).where(DrugBrand.brand_key.like(f"{knowledge.brand_key(q)[0]}%")).limit(8))).all() if knowledge.brand_key(q)[0] else []
+    return ok({"curated": d.generic if d else None, "resolution": r and {"via": r["via"], "ingredients": [i["name"] for i in r["ingredients"]], "agreement": r["agreement"]},
+               "brands": [{"brand": b.brand, "manufacturer": b.manufacturer, "price_inr": b.price_inr, "discontinued": b.discontinued, "ingredients": [f"{i['name']} {i.get('strength') or ''}".strip() for i in b.ingredients]} for b in brands]})

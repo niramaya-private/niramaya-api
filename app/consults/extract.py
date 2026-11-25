@@ -170,13 +170,16 @@ async def extract_gemini(text: str) -> dict:
             "engine": "gemini"}
 
 
-async def extract(text: str) -> dict:
-    if get_settings().gemini_api_key and text.strip():
+async def extract(text: str, model: bool = True) -> dict:
+    """model=False keeps live updates on the free rule based reader. The model runs when the visit ends or on request,
+    so one consult is one call, not one per spoken line (free tier quotas are small)."""
+    if model and get_settings().gemini_api_key and text.strip():
         try:
             return await extract_gemini(text)
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            log.warning("gemini extraction failed, using rules: %s", type(exc).__name__)
+            quota = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+            log.warning("gemini extraction failed, using rules: %s%s", type(exc).__name__, " (quota)" if quota else "")
             d = extract_rules(text)
-            d["engine"] = "rules (gemini failed)"
+            d["engine"] = "rules (gemini quota used up)" if quota else "rules (gemini failed)"
             return d
     return extract_rules(text)

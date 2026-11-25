@@ -29,6 +29,7 @@ from app.admin.ops_router import router as admin_ops_router
 from app.admin.service import seal_loop
 from app.admin.staff_router import router as admin_staff_router
 from app.careplan.router import router as careplan_router
+from app.drugs.router import router as drugs_router
 from app.hardware.router import router as hw_router
 from app.rag.router import router as rag_router
 from app.prescriptions.router import router as rx_router
@@ -85,5 +86,5 @@ app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
-          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router):
+          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router):
     app.include_router(r)

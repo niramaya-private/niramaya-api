@@ -127,7 +127,7 @@ async def transcribe_window(consult_id: uuid.UUID, flush: bool = False) -> int:
 _draft_locks: dict[uuid.UUID, asyncio.Lock] = {}  # one API process, so a process lock is enough
 
 
-async def refresh_draft(consult_id: uuid.UUID, force: bool = False) -> dict | None:
+async def refresh_draft(consult_id: uuid.UUID, force: bool = False, final: bool = False) -> dict | None:
     """Rebuild the draft from the transcript unless the doctor edited or confirmed it. Never raises.
     Runs one at a time per consult and reads the transcript after taking its turn, so a slow model call cannot
     overwrite a newer draft with an older one."""
@@ -139,7 +139,7 @@ async def refresh_draft(consult_id: uuid.UUID, force: bool = False) -> dict | No
             d = await s.scalar(select(ConsultDraft).where(ConsultDraft.consult_id == consult_id).with_for_update())
             if d is not None and (d.status == "confirmed" or (d.edited and not force)):
                 return d.data
-            data = await extract(await transcript_text(s, consult_id))
+            data = await extract(await transcript_text(s, consult_id), model=final or force)
             if d is None:
                 d = ConsultDraft(consult_id=consult_id, data=data)
                 s.add(d)
@@ -159,7 +159,7 @@ async def end(session: AsyncSession, c: Consult) -> None:
     c.status, c.ended_at = "ended", utcnow()
     await session.commit()
     await transcribe_window(c.id, flush=True)
-    await refresh_draft(c.id)
+    await refresh_draft(c.id, final=True)
     await hub.publish(c.doctor_user_id, "consult_ended", {"consult_id": str(c.id)})
 
 

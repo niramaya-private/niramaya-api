@@ -19,6 +19,7 @@ dependencies = [
   "cryptography>=50.0.2",
   "qrcode>=8",
   "weasyprint>=70.0",
+  "pgvector>=0.5.1",
 ]
 
 [tool.uv]

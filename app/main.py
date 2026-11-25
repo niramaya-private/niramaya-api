@@ -24,6 +24,7 @@ from app.hardware import patient_qr
 from app.consults.router import router as consults_router
 from app.appointments.router import router as appointments_router
 from app.hardware.router import router as hw_router
+from app.rag.router import router as rag_router
 from app.prescriptions.router import router as rx_router
 from app.realtime.router import router as ws_router
 
@@ -76,5 +77,5 @@ app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
-          hw_router, ws_router, consults_router, rx_router, appointments_router):
+          hw_router, ws_router, consults_router, rx_router, appointments_router, rag_router):
     app.include_router(r)

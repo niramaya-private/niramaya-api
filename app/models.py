@@ -339,3 +339,23 @@ class Appointment(Base):
     reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Phase 7: retrieval ----
+from pgvector.sqlalchemy import Vector  # noqa: E402
+
+EMBED_DIM = 256
+
+
+class Chunk(Base):
+    """One confirmed fact about a patient, with its embedding. Rebuilt incrementally, never holds drafts."""
+    __tablename__ = "chunks"
+    __table_args__ = (UniqueConstraint("patient_id", "source_type", "source_id", name="uq_chunk_source"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    source_type: Mapped[str] = mapped_column(String(20))
+    source_id: Mapped[str] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(Text)
+    text_hash: Mapped[str] = mapped_column(String(64))
+    embedding: Mapped[list] = mapped_column(Vector(EMBED_DIM))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

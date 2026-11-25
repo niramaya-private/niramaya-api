@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -9,7 +10,7 @@ from app.auth.router import router as auth_router
 from app.config import get_settings
 from app.core.errors import install_handlers
 from app.core.logging import setup_logging
-from app.core.middleware import RequestContextMiddleware
+from app.core.middleware import DeviceBodyMiddleware, RequestContextMiddleware
 from app.db import engine, init_db
 from app.health.router import router as health_router
 from app.me.router import router as me_router
@@ -17,9 +18,27 @@ from app.patients.router import router as patients_router
 from app.patients.graph_router import router as graph_router
 from app.clinical import allergies, conditions, medications, vitals
 from app.documents.router import router as documents_router
+from app.hardware import admin as hw_admin
+from app.hardware import patient_qr
+from app.hardware.router import router as hw_router
+from app.realtime.router import router as ws_router
 
 setup_logging()
 log = logging.getLogger("niramaya")
+
+
+async def _purge_loop():
+    """Forget device nonces once they are older than the replay window allows."""
+    from app.db import SessionLocal
+    from app.hardware.device_auth import purge_old_nonces
+    while True:
+        await asyncio.sleep(600)
+        try:
+            async with SessionLocal() as s:
+                await purge_old_nonces(s)
+                await s.commit()
+        except Exception as exc:
+            log.warning("nonce purge failed: %s", type(exc).__name__)
 
 
 @asynccontextmanager
@@ -28,15 +47,19 @@ async def lifespan(app: FastAPI):
     log.info("starting in env=%s otp_return_code=%s", s.env, s.otp_return_code)
     await init_db()
     await storage.ensure_bucket()
+    task = asyncio.create_task(_purge_loop())
     yield
+    task.cancel()
     await graph.close()
     await engine.dispose()
 
 
 app = FastAPI(title="Niramaya API", version="0.1.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json", redoc_url=None)
+app.add_middleware(DeviceBodyMiddleware)
 app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
-          conditions.router, medications.router, vitals.router, documents_router):
+          conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
+          hw_router, ws_router):
     app.include_router(r)

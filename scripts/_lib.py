@@ -4,7 +4,7 @@ import os
 from datetime import timedelta
 
 import httpx
-from sqlalchemy import update
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -53,11 +53,10 @@ def run_db(fn):
 def login(c: httpx.Client, ident: str) -> dict:
     from app.models import OtpCode
 
-    async def backdate(s):
-        await s.execute(update(OtpCode).where(OtpCode.identifier == ident)
-                        .values(created_at=utcnow() - timedelta(minutes=2)))
+    async def reset(s):  # test-only: clear earlier codes so repeated runs do not trip the OTP limits
+        await s.execute(delete(OtpCode).where(OtpCode.identifier == ident))
         await s.commit()
-    run_db(backdate)
+    run_db(reset)
     r = c.post("/api/auth/otp/request", json={"identifier": ident})
     code = r.json()["data"]["dev_code"]
     r = c.post("/api/auth/otp/verify", json={"identifier": ident, "code": code})

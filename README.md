@@ -20,6 +20,7 @@ Seeded logins (request a code at `/api/auth/otp/request`, the code is returned a
 ```
 docker compose exec api python -m scripts.verify_phase1   # 65 checks: errors, OTP, tokens, roles, audit, races
 docker compose exec api python -m scripts.verify_phase2   # 128 checks: consent gate, clinical data, vitals, documents, labs, graph
+docker compose exec api python -m scripts.verify_phase3   # 74 checks: QR, device signing, scan to live event, capture, websocket
 ./scripts/verify_failures.sh                              # stops neo4j, postgres and storage, checks 503s, clean failure and recovery (21 checks)
 ```
 
@@ -37,3 +38,6 @@ Images are pushed to ECR and run by `niramaya-infra`. Build with `docker buildx 
 
 ## Consent model
 Doctors only see a patient while the patient has an active, unexpired grant with the right scope (`read`, `write`). Admin and front desk have no clinical access. Denials and all writes are audited. Machine output (lab values from OCR) stays `draft` until a doctor confirms it.
+
+## QR and devices
+Patients make a QR with the scopes and duration they choose. A registered, signed desk device scans it, the assigned doctor gets a time-limited grant and a live WebSocket event. See the `device-protocol` skill in niramaya-docs. A stdlib-only device simulator lives in niramaya-firmware/tools/sim_device.py and was cross-checked against the API from the host.

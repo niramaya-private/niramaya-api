@@ -37,25 +37,7 @@ async def upload(patient_id: str, bg: BackgroundTasks, file: UploadFile = File(.
                  principal: Principal = Depends(current_principal), session: AsyncSession = Depends(get_session)):
     p = await authorize(session, principal, patient_id, "write", "documents")
     data = await file.read(service.MAX_BYTES + 1)
-    if len(data) > service.MAX_BYTES:
-        raise AppError("FILE_TOO_LARGE", "Files can be at most 10 MB.", {"max_bytes": service.MAX_BYTES})
-    if not data:
-        raise AppError("FILE_EMPTY", "That file is empty.")
-    mime = service.sniff_mime(data)
-    if mime is None or mime not in service.ALLOWED:
-        raise AppError("FILE_TYPE_UNSUPPORTED", "Upload a PDF, JPEG, PNG or plain text file.",
-                       {"allowed": sorted(service.ALLOWED)})
-    doc_id = uuid.uuid4()
-    key = f"patients/{p.id}/documents/{doc_id}"
-    try:
-        await asyncio.to_thread(storage.client().put_object, Bucket=get_settings().s3_bucket, Key=key, Body=data,
-                                ContentType=mime)
-    except Exception:
-        await session.rollback()
-        raise DependencyUnavailable("STORAGE_UNAVAILABLE", "File storage is unavailable. Try again shortly.")
-    doc = Document(id=doc_id, patient_id=p.id, filename=service.clean_filename(file.filename), mime=mime,
-                   size=len(data), s3_key=key, uploaded_by_user_id=principal.user_id)
-    session.add(doc)
+    doc = await service.create_document(session, p.id, data, file.filename, principal.user_id)
     await session.commit()
     bg.add_task(service.process_document, doc.id)
     return ok(doc_dict(doc))

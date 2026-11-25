@@ -4,6 +4,7 @@ from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET = "dev-only-secret-change-me-dev-only-secret"
+DEV_FIELD_KEY = "dev-only-field-key-dev-only-field-key"
 LANGUAGES = ["en", "hi", "ml", "ta", "te", "kn", "bn", "mr"]
 
 
@@ -37,11 +38,15 @@ class Settings(BaseSettings):
     def _finish(self) -> "Settings":
         if not self.s3_endpoint_url:
             self.s3_endpoint_url = None
+        if not self.field_key:
+            self.field_key = DEV_FIELD_KEY if self.env == "dev" else ""
         if self.otp_return_code is None:
             self.otp_return_code = self.env == "dev"
         if self.env != "dev":
             if self.jwt_secret == DEV_SECRET or len(self.jwt_secret) < 32:
                 raise ValueError("JWT_SECRET must be set to a random value of 32+ characters outside dev")
+            if len(self.field_key) < 32:
+                raise ValueError("FIELD_KEY must be set to a random value of 32+ characters outside dev")
         return self
 
     @property

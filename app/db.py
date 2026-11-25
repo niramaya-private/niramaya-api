@@ -15,6 +15,12 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+# create_all never alters existing tables, so additive changes go here. Every statement must be idempotent.
+MIGRATIONS = [
+    "ALTER TABLE access_grants ADD COLUMN IF NOT EXISTS qr_token_id UUID",
+]
+
+
 class Base(DeclarativeBase):
     pass
 
@@ -45,6 +51,8 @@ async def init_db(retries: int = 30, delay: float = 2.0) -> None:
             async with engine.begin() as conn:
                 await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
                 await conn.run_sync(Base.metadata.create_all)
+                for stmt in MIGRATIONS:
+                    await conn.execute(text(stmt))
             return
         except Exception as exc:  # connection refused, starting up, and so on
             last = exc

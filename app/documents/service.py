@@ -3,6 +3,10 @@ import logging
 import re
 import uuid
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.errors import AppError, DependencyUnavailable
+
 from sqlalchemy import select
 
 from app import storage
@@ -75,3 +79,28 @@ async def process_document(doc_id: uuid.UUID) -> None:
             log.exception("document processing failed")
             doc.status, doc.note = "failed", f"Processing failed ({type(exc).__name__})."
         await s.commit()
+
+
+async def create_document(session: AsyncSession, patient_id: uuid.UUID, data: bytes, filename: str | None,
+                          uploader_id: uuid.UUID | None) -> Document:
+    """Validate, store in S3 and insert the row. The caller commits and schedules process_document."""
+    if len(data) > MAX_BYTES:
+        raise AppError("FILE_TOO_LARGE", "Files can be at most 10 MB.", {"max_bytes": MAX_BYTES})
+    if not data:
+        raise AppError("FILE_EMPTY", "That file is empty.")
+    mime = sniff_mime(data)
+    if mime is None or mime not in ALLOWED:
+        raise AppError("FILE_TYPE_UNSUPPORTED", "Upload a PDF, JPEG, PNG or plain text file.",
+                       {"allowed": sorted(ALLOWED)})
+    doc_id = uuid.uuid4()
+    key = f"patients/{patient_id}/documents/{doc_id}"
+    try:
+        await asyncio.to_thread(storage.client().put_object, Bucket=get_settings().s3_bucket, Key=key, Body=data,
+                                ContentType=mime)
+    except Exception:
+        await session.rollback()
+        raise DependencyUnavailable("STORAGE_UNAVAILABLE", "File storage is unavailable. Try again shortly.")
+    doc = Document(id=doc_id, patient_id=patient_id, filename=clean_filename(filename), mime=mime, size=len(data),
+                   s3_key=key, uploaded_by_user_id=uploader_id)
+    session.add(doc)
+    return doc

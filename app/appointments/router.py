@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.admin.service import slots_for
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.core.deps import Principal, current_principal, require_role
@@ -61,7 +62,7 @@ async def slots(doctor_id: str, day: date = Query(..., alias="date"), principal:
         Appointment.starts_at >= datetime.combine(day, time.min, tzinfo=TZ),
         Appointment.starts_at < datetime.combine(day + timedelta(days=1), time.min, tzinfo=TZ)))).all()}
     now = datetime.now(TZ)
-    return ok([{"starts_at": s, "available": s > now and s not in taken} for s in day_slots(day)], {"doctor": d.name})
+    return ok([{"starts_at": s, "available": s > now and s not in taken} for s in await slots_for(session, d.id, day)], {"doctor": d.name})
 
 
 class BookIn(BaseModel):
@@ -81,8 +82,8 @@ async def book(body: BookIn, principal: Principal = Depends(require_role("patien
     d = await _doctor(session, body.doctor_id)
     when = body.starts_at.astimezone(TZ)
     now = datetime.now(TZ)
-    if when not in day_slots(when.date()):
-        raise ValidationError("SLOT_INVALID", "That is not a bookable time. Slots are every 15 minutes in clinic hours.")
+    if when not in await slots_for(session, d.id, when.date()):
+        raise ValidationError("SLOT_INVALID", "That is not a bookable time. Choose one of the times shown for this doctor.")
     if when <= now:
         raise ValidationError("SLOT_IN_PAST", "That time has already passed.")
     if when.date() > now.date() + timedelta(days=HORIZON_DAYS):

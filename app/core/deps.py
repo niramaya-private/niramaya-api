@@ -17,6 +17,7 @@ class Principal:
     role: str
     user: User
     ip: str | None
+    mfa: bool = False  # true only for a token issued after the authenticator code
 
 
 def client_ip(request: Request) -> str | None:
@@ -48,7 +49,7 @@ async def current_principal(request: Request, session: AsyncSession = Depends(ge
         raise Unauthorized("TOKEN_INVALID", "That token is not valid.")
     if user.disabled:
         raise Forbidden("ACCOUNT_DISABLED", "This account is disabled.")
-    return Principal(user_id=user.id, role=user.role, user=user, ip=client_ip(request))
+    return Principal(user_id=user.id, role=user.role, user=user, ip=client_ip(request), mfa=bool(claims.get("mfa")))
 
 
 def require_role(*roles: str):
@@ -56,5 +57,14 @@ def require_role(*roles: str):
         if principal.role not in roles:
             raise Forbidden("FORBIDDEN", "You do not have access to this.",
                             {"required_roles": list(roles)})
+        return principal
+    return dep
+
+
+def admin_only():
+    """An admin who passed the authenticator code. A plain admin token is refused on purpose."""
+    async def dep(principal: Principal = Depends(require_role("admin"))) -> Principal:
+        if not principal.mfa:
+            raise Forbidden("MFA_REQUIRED", "Sign in to the admin console with your authenticator code.")
         return principal
     return dep

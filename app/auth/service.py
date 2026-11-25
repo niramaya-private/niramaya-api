@@ -69,6 +69,15 @@ async def request_otp(session: AsyncSession, raw_identifier: str, ip: str | None
 
 
 async def verify_otp(session: AsyncSession, raw_identifier: str, code: str, ip: str | None) -> dict:
+    user = await check_otp(session, raw_identifier, code, ip)
+    tokens = await _issue(session, user, uuid.uuid4())
+    add_audit(session, "auth.login", "allow", actor_user_id=user.id, actor_role=user.role, ip=ip)
+    await session.commit()
+    return tokens
+
+
+async def check_otp(session: AsyncSession, raw_identifier: str, code: str, ip: str | None) -> User:
+    """Checks the one time code and returns the user. Tokens are issued by the caller. Nothing is committed on success."""
     s = get_settings()
     _, ident = normalize_identifier(raw_identifier)
     now = utcnow()
@@ -112,22 +121,22 @@ async def verify_otp(session: AsyncSession, raw_identifier: str, code: str, ip: 
     if user.role == "patient":
         await session.execute(pg_insert(Patient).values(id=uuid.uuid4(), user_id=user.id, created_at=now)
                               .on_conflict_do_nothing(index_elements=["user_id"]))
-    tokens = await _issue(session, user, uuid.uuid4())
-    add_audit(session, "auth.login", "allow", actor_user_id=user.id, actor_role=user.role, ip=ip)
-    await session.commit()
-    return tokens
+    return user
 
 
-async def _issue(session: AsyncSession, user: User, family_id: uuid.UUID) -> dict:
+async def _issue(session: AsyncSession, user: User, family_id: uuid.UUID, mfa: bool = False) -> dict:
     s = get_settings()
     now = utcnow()
-    access = jwt.encode({
+    claims = {
         "sub": str(user.id), "role": user.role, "typ": "access", "jti": uuid.uuid4().hex,
-        "iat": int(now.timestamp()), "exp": int((now + timedelta(minutes=s.access_ttl_min)).timestamp()),
-    }, s.jwt_secret, algorithm="HS256")
+        "iat": int(now.timestamp()), "exp": int((now + timedelta(minutes=15 if mfa else s.access_ttl_min)).timestamp()),
+    }
+    if mfa:
+        claims["mfa"] = True
+    access = jwt.encode(claims, s.jwt_secret, algorithm="HS256")
     refresh = secrets.token_urlsafe(48)
-    session.add(RefreshToken(user_id=user.id, family_id=family_id, token_hash=_hash_token(refresh),
-                             expires_at=now + timedelta(days=s.refresh_ttl_days)))
+    session.add(RefreshToken(user_id=user.id, family_id=family_id, token_hash=_hash_token(refresh), mfa=mfa,
+                             expires_at=now + (timedelta(hours=8) if mfa else timedelta(days=s.refresh_ttl_days))))
     return {"access_token": access, "refresh_token": refresh, "token_type": "bearer",
             "expires_in": s.access_ttl_min * 60, "user": user_dict(user)}
 
@@ -151,7 +160,7 @@ async def refresh(session: AsyncSession, refresh_token: str, ip: str | None) -> 
     if user is None or user.disabled:
         raise Forbidden("ACCOUNT_DISABLED", "This account is disabled.")
     row.revoked_at = now
-    tokens = await _issue(session, user, row.family_id)
+    tokens = await _issue(session, user, row.family_id, mfa=bool(row.mfa) and user.role == "admin")
     await session.commit()
     return tokens
 

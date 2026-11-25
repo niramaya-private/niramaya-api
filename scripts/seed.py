@@ -11,6 +11,7 @@ STAFF = [
     ("doctor@niramaya.demo", "doctor", "Dr. Asha Rao"),
     ("doctor2@niramaya.demo", "doctor", "Dr. Vikram Shah"),
     ("admin@niramaya.demo", "admin", "Admin Demo"),
+    ("admin2@niramaya.demo", "admin", "Second Admin"),
     ("desk@niramaya.demo", "frontdesk", "Front Desk"),
 ]
 PATIENTS = [

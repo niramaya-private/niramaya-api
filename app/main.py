@@ -23,6 +23,11 @@ from app.hardware import admin as hw_admin
 from app.hardware import patient_qr
 from app.consults.router import router as consults_router
 from app.appointments.router import router as appointments_router
+from app.admin.auth_router import router as admin_auth_router
+from app.admin.breakglass_router import router as breakglass_router
+from app.admin.ops_router import router as admin_ops_router
+from app.admin.service import seal_loop
+from app.admin.staff_router import router as admin_staff_router
 from app.careplan.router import router as careplan_router
 from app.hardware.router import router as hw_router
 from app.rag.router import router as rag_router
@@ -64,8 +69,10 @@ async def lifespan(app: FastAPI):
     await storage.ensure_bucket()
     task = asyncio.create_task(_purge_loop())
     catalog = asyncio.create_task(_load_catalog())
+    sealer = asyncio.create_task(seal_loop())
     yield
     task.cancel()
+    sealer.cancel()
     catalog.cancel()
     await graph.close()
     await engine.dispose()
@@ -78,5 +85,5 @@ app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
-          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router):
+          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router):
     app.include_router(r)

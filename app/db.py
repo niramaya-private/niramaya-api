@@ -19,6 +19,12 @@ def utcnow() -> datetime:
 MIGRATIONS = [
     "ALTER TABLE access_grants ADD COLUMN IF NOT EXISTS qr_token_id UUID",
     "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS tests JSON",
+    "ALTER TABLE refresh_tokens ADD COLUMN IF NOT EXISTS mfa BOOLEAN DEFAULT FALSE",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret_enc VARCHAR(200)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_pending_enc VARCHAR(200)",
+    "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT",
+    "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS prev_hash VARCHAR(64)",
+    "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS row_hash VARCHAR(64)",
     "CREATE SEQUENCE IF NOT EXISTS prescription_number_seq",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_slot ON appointments (doctor_user_id, starts_at) WHERE status <> 'cancelled'",
 ]

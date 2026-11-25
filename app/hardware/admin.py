@@ -10,7 +10,7 @@ from app.audit.service import add_audit
 from app.auth.identifiers import normalize_identifier
 from app.clinical.common import parse_id
 from app.core.crypto import encrypt
-from app.core.deps import Principal, require_role
+from app.core.deps import Principal, admin_only
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound, ValidationError
 from app.db import get_session, utcnow
@@ -40,7 +40,7 @@ async def _doctor(session: AsyncSession, ident: str | None) -> User | None:
 
 
 @router.post("", status_code=201)
-async def register(body: DeviceIn, principal: Principal = Depends(require_role("admin")),
+async def register(body: DeviceIn, principal: Principal = Depends(admin_only()),
                    session: AsyncSession = Depends(get_session)):
     doctor = await _doctor(session, body.doctor)
     secret = secrets.token_hex(32)
@@ -53,7 +53,7 @@ async def register(body: DeviceIn, principal: Principal = Depends(require_role("
 
 
 @router.get("")
-async def list_devices(principal: Principal = Depends(require_role("admin")),
+async def list_devices(principal: Principal = Depends(admin_only()),
                        session: AsyncSession = Depends(get_session)):
     rows = (await session.execute(select(Device, User).outerjoin(User, User.id == Device.doctor_user_id)
                                   .order_by(Device.created_at.desc()))).all()
@@ -68,7 +68,7 @@ async def _get(session: AsyncSession, device_id: str) -> Device:
 
 
 @router.post("/{device_id}/assign")
-async def assign(device_id: str, body: DeviceIn, principal: Principal = Depends(require_role("admin")),
+async def assign(device_id: str, body: DeviceIn, principal: Principal = Depends(admin_only()),
                  session: AsyncSession = Depends(get_session)):
     dev = await _get(session, device_id)
     doctor = await _doctor(session, body.doctor)
@@ -78,7 +78,7 @@ async def assign(device_id: str, body: DeviceIn, principal: Principal = Depends(
 
 
 @router.post("/{device_id}/rotate-secret")
-async def rotate(device_id: str, principal: Principal = Depends(require_role("admin")),
+async def rotate(device_id: str, principal: Principal = Depends(admin_only()),
                  session: AsyncSession = Depends(get_session)):
     dev = await _get(session, device_id)
     if dev.status == "revoked":
@@ -92,7 +92,7 @@ async def rotate(device_id: str, principal: Principal = Depends(require_role("ad
 
 
 @router.post("/{device_id}/revoke")
-async def revoke(device_id: str, principal: Principal = Depends(require_role("admin")),
+async def revoke(device_id: str, principal: Principal = Depends(admin_only()),
                  session: AsyncSession = Depends(get_session)):
     dev = await _get(session, device_id)
     if dev.status != "revoked":

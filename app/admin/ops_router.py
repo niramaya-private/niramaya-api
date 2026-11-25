@@ -1,0 +1,327 @@
+"""Approvals, break-glass review, audit tools, patient directory, consents, dashboard, reports, settings, system."""
+import csv
+import io
+import uuid
+from datetime import date, datetime, timedelta
+
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app import graph, storage
+from app.admin import service
+from app.audit.service import add_audit
+from app.auth.identifiers import mask
+from app.clinical.common import parse_id
+from app.config import get_settings
+from app.core.deps import Principal, admin_only
+from app.core.envelope import ok
+from app.core.errors import Conflict, Forbidden, NotFound, ValidationError
+from app.db import engine, get_session, utcnow
+from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, Patient, User)
+from app.version import VERSION
+
+router = APIRouter(prefix="/api/admin", tags=["admin-ops"])
+
+
+# ---------- approvals ----------
+class Decision(BaseModel):
+    note: str | None = Field(default=None, max_length=200)
+
+
+def appr(a: Approval, names: dict) -> dict:
+    return {"id": a.id, "action": a.action, "summary": a.summary, "status": a.status, "requested_by": names.get(a.requested_by),
+            "requested_by_id": a.requested_by, "decided_by": names.get(a.decided_by), "note": a.note, "created_at": a.created_at,
+            "decided_at": a.decided_at, "expires_at": a.expires_at}
+
+
+async def _names(session: AsyncSession, ids: set) -> dict:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return {u.id: (u.name or u.identifier) for u in (await session.scalars(select(User).where(User.id.in_(ids)))).all()}
+
+
+@router.get("/approvals")
+async def list_approvals(status: str | None = Query(None, pattern="^(pending|approved|rejected|expired)$"), principal: Principal = Depends(admin_only()),
+                         session: AsyncSession = Depends(get_session)):
+    now = utcnow()
+    for a in (await session.scalars(select(Approval).where(Approval.status == "pending", Approval.expires_at < now))).all():
+        a.status = "expired"
+    await session.commit()
+    q = select(Approval).order_by(Approval.created_at.desc()).limit(100)
+    if status:
+        q = q.where(Approval.status == status)
+    rows = (await session.scalars(q)).all()
+    names = await _names(session, {r.requested_by for r in rows} | {r.decided_by for r in rows})
+    return ok([appr(r, names) for r in rows])
+
+
+async def _decide(approval_id: str, body: Decision, approve: bool, principal: Principal, session: AsyncSession):
+    a = await session.get(Approval, parse_id(approval_id), with_for_update=True)
+    if a is None:
+        raise NotFound("APPROVAL_NOT_FOUND", "No such approval.")
+    if a.status != "pending":
+        raise Conflict("APPROVAL_DECIDED", f"This request is already {a.status}.")
+    if a.expires_at < utcnow():
+        a.status = "expired"
+        await session.commit()
+        raise Conflict("APPROVAL_EXPIRED", "This request expired. Ask for it again.")
+    if a.requested_by == principal.user_id:
+        raise Forbidden("APPROVAL_SELF", "A different admin must decide this request.")
+    a.status, a.decided_by, a.decided_at, a.note = ("approved" if approve else "rejected"), principal.user_id, utcnow(), body.note
+    result = await service.execute(session, a, principal.user) if approve else {}
+    add_audit(session, f"approval.{'approve' if approve else 'reject'}", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="approval",
+              resource_id=str(a.id), details={"action": a.action, "summary": a.summary})
+    await session.commit()
+    names = await _names(session, {a.requested_by, a.decided_by})
+    return ok({**appr(a, names), "result": result})
+
+
+@router.post("/approvals/{approval_id}/approve")
+async def approve(approval_id: str, body: Decision = Decision(), principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    return await _decide(approval_id, body, True, principal, session)
+
+
+@router.post("/approvals/{approval_id}/reject")
+async def reject(approval_id: str, body: Decision = Decision(), principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    return await _decide(approval_id, body, False, principal, session)
+
+
+@router.post("/devices/revoke-all", status_code=202)
+async def revoke_all_devices(principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    n = await session.scalar(select(func.count()).select_from(Device).where(Device.status == "active"))
+    if not n:
+        raise Conflict("NO_ACTIVE_DEVICES", "There are no active devices.")
+    a = await service.request_approval(session, "device.revoke_all", {}, f"Revoke all {n} active desk devices", principal.user)
+    await session.commit()
+    return ok({"approval": {"id": a.id, "status": a.status, "summary": a.summary}}, {"needs_approval": True})
+
+
+# ---------- break glass ----------
+class Review(BaseModel):
+    outcome: str = Field(pattern="^(justified|unjustified)$")
+    note: str | None = Field(default=None, max_length=300)
+
+
+@router.get("/break-glass")
+async def list_break_glass(unreviewed: bool = False, principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    q = select(BreakGlass).order_by(BreakGlass.created_at.desc()).limit(100)
+    if unreviewed:
+        q = q.where(BreakGlass.reviewed_at.is_(None))
+    rows = (await session.scalars(q)).all()
+    names = await _names(session, {r.doctor_user_id for r in rows} | {r.reviewed_by for r in rows})
+    now = utcnow()
+    return ok([{"id": r.id, "doctor": names.get(r.doctor_user_id), "patient_ref": str(r.patient_id)[:8], "reason": r.reason, "created_at": r.created_at,
+                "expires_at": r.expires_at, "active": r.expires_at > now, "reviewed_by": names.get(r.reviewed_by), "review_outcome": r.review_outcome,
+                "review_note": r.review_note, "reviewed_at": r.reviewed_at} for r in rows])
+
+
+@router.post("/break-glass/{bg_id}/review")
+async def review_break_glass(bg_id: str, body: Review, principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    r = await session.get(BreakGlass, parse_id(bg_id), with_for_update=True)
+    if r is None:
+        raise NotFound("BREAK_GLASS_NOT_FOUND", "No such record.")
+    if r.reviewed_at:
+        raise Conflict("ALREADY_REVIEWED", "This access was already reviewed.")
+    r.reviewed_by, r.review_outcome, r.review_note, r.reviewed_at = principal.user_id, body.outcome, body.note, utcnow()
+    add_audit(session, "breakglass.review", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="break_glass", resource_id=str(r.id),
+              details={"outcome": body.outcome})
+    await session.commit()
+    return ok({"id": r.id, "review_outcome": r.review_outcome})
+
+
+# ---------- audit ----------
+@router.post("/audit/seal")
+async def seal(principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    return ok({"sealed": await service.seal_audit(session)})
+
+
+@router.get("/audit/verify")
+async def verify(principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    await service.seal_audit(session)
+    result = await service.verify_chain(session)
+    add_audit(session, "audit.verify", "allow" if result["ok"] else "error", actor_user_id=principal.user_id, actor_role="admin", details={"ok": result["ok"]})
+    await session.commit()
+    return ok(result)
+
+
+@router.get("/audit/export")
+async def export_audit(since: date | None = None, until: date | None = None, action: str | None = Query(None, max_length=60),
+                       principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    q = select(AuditLog).order_by(AuditLog.id.desc()).limit(5000)
+    if since:
+        q = q.where(AuditLog.ts >= datetime.combine(since, datetime.min.time(), tzinfo=service.TZ))
+    if until:
+        q = q.where(AuditLog.ts < datetime.combine(until + timedelta(days=1), datetime.min.time(), tzinfo=service.TZ))
+    if action:
+        q = q.where(AuditLog.action == action)
+    rows = (await session.scalars(q)).all()
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "time", "action", "outcome", "actor_role", "resource_type", "request_id", "row_hash"])
+    for r in rows:
+        w.writerow([r.id, r.ts.isoformat(), r.action, r.outcome, r.actor_role, r.resource_type, r.request_id, r.row_hash or ""])
+    add_audit(session, "audit.export", "allow", actor_user_id=principal.user_id, actor_role="admin", details={"rows": len(rows)})  # exports hold no patient identity
+    await session.commit()
+    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=audit.csv"})
+
+
+# ---------- patient directory (masked) and consents ----------
+def _initials(name: str | None) -> str:
+    return " ".join(p[0].upper() + "." for p in (name or "?").split()[:3])
+
+
+@router.get("/patients")
+async def patients(q: str | None = Query(None, max_length=60), limit: int = Query(50, ge=1, le=100), offset: int = Query(0, ge=0),
+                   principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    now = utcnow()
+    stmt = select(Patient, User).join(User, User.id == Patient.user_id)
+    if q:
+        stmt = stmt.where(func.lower(User.identifier).like(f"%{q.strip().lower()}%") | func.lower(func.coalesce(User.name, "")).like(f"%{q.strip().lower()}%"))
+    total = await session.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await session.execute(stmt.order_by(Patient.created_at.desc()).limit(limit).offset(offset))).all()
+    ids = [p.id for p, _ in rows]
+    active = dict((await session.execute(select(AccessGrant.patient_id, func.count()).where(AccessGrant.patient_id.in_(ids), AccessGrant.revoked_at.is_(None),
+                                                                                          AccessGrant.expires_at > now).group_by(AccessGrant.patient_id))).all()) if ids else {}
+    return ok([{"id": p.id, "initials": _initials(u.name), "contact": mask(u.identifier), "joined": p.created_at, "active_consents": active.get(p.id, 0),
+                "disabled": u.disabled} for p, u in rows], {"total": total, "note": "Names and contacts are masked. Reveal needs a reason and is audited."})
+
+
+class Reveal(BaseModel):
+    reason: str = Field(min_length=10, max_length=200)
+
+
+@router.post("/patients/{patient_id}/reveal")
+async def reveal(patient_id: str, body: Reveal, principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    p = await session.get(Patient, parse_id(patient_id))
+    if p is None:
+        raise NotFound("PATIENT_NOT_FOUND", "No such patient.")
+    u = await session.get(User, p.user_id)
+    add_audit(session, "admin.patient_reveal", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="patient", patient_id=p.id,
+              details={"reason": body.reason})
+    await session.commit()
+    return ok({"id": p.id, "name": u.name, "identifier": u.identifier})  # identity only, never clinical content
+
+
+@router.get("/consents")
+async def consents(active_only: bool = True, limit: int = Query(100, ge=1, le=200), principal: Principal = Depends(admin_only()),
+                   session: AsyncSession = Depends(get_session)):
+    now = utcnow()
+    q = select(AccessGrant).order_by(AccessGrant.created_at.desc()).limit(limit)
+    if active_only:
+        q = q.where(AccessGrant.revoked_at.is_(None), AccessGrant.expires_at > now)
+    rows = (await session.scalars(q)).all()
+    names = await _names(session, {g.grantee_user_id for g in rows})
+    return ok([{"id": g.id, "patient_ref": str(g.patient_id)[:8], "grantee": names.get(g.grantee_user_id), "scopes": g.scopes, "source": g.source,
+                "created_at": g.created_at, "expires_at": g.expires_at, "revoked_at": g.revoked_at, "active": g.revoked_at is None and g.expires_at > now} for g in rows])
+
+
+# ---------- dashboard and reports ----------
+@router.get("/dashboard")
+async def dashboard(principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    now = utcnow()
+    day0 = datetime.combine(datetime.now(service.TZ).date(), datetime.min.time(), tzinfo=service.TZ)
+    day1 = day0 + timedelta(days=1)
+
+    async def count(stmt):
+        return await session.scalar(stmt) or 0
+    by_role = dict((await session.execute(select(User.role, func.count()).where(User.role.in_(("doctor", "frontdesk", "admin")), User.disabled.is_(False)).group_by(User.role))).all())
+    appts = dict((await session.execute(select(Appointment.status, func.count()).where(Appointment.starts_at >= day0, Appointment.starts_at < day1).group_by(Appointment.status))).all())
+    return ok({
+        "staff": by_role,
+        "patients": await count(select(func.count()).select_from(Patient)),
+        "appointments_today": appts,
+        "consults_today": await count(select(func.count()).select_from(Consult).where(Consult.started_at >= day0, Consult.started_at < day1)),
+        "devices": {"active": await count(select(func.count()).select_from(Device).where(Device.status == "active")),
+                    "online": await count(select(func.count()).select_from(Device).where(Device.status == "active", Device.last_seen_at > now - timedelta(minutes=5)))},
+        "pending_approvals": await count(select(func.count()).select_from(Approval).where(Approval.status == "pending", Approval.expires_at > now)),
+        "break_glass_unreviewed": await count(select(func.count()).select_from(BreakGlass).where(BreakGlass.reviewed_at.is_(None))),
+        "access_denials_24h": await count(select(func.count()).select_from(AuditLog).where(AuditLog.outcome == "deny", AuditLog.ts > now - timedelta(hours=24))),
+        "active_consents": await count(select(func.count()).select_from(AccessGrant).where(AccessGrant.revoked_at.is_(None), AccessGrant.expires_at > now)),
+    })
+
+
+@router.get("/reports/{name}")
+async def reports(name: str, days: int = Query(14, ge=1, le=90), principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    since = utcnow() - timedelta(days=days)
+    if name == "footfall":
+        rows = (await session.execute(select(func.date(Consult.started_at), func.count()).where(Consult.started_at >= since).group_by(func.date(Consult.started_at)).order_by(func.date(Consult.started_at)))).all()
+        return ok({"title": "Consults per day", "points": [{"day": str(d), "value": n} for d, n in rows]})
+    if name == "appointments":
+        rows = (await session.execute(select(Appointment.status, func.count()).where(Appointment.starts_at >= since, Appointment.starts_at < utcnow()).group_by(Appointment.status))).all()
+        by = dict(rows)
+        total = sum(by.values())
+        return ok({"title": "Appointments by outcome", "by_status": by, "total": total, "no_show_rate": round(by.get("no_show", 0) / total, 3) if total else None})
+    if name == "consult_duration":
+        rows = (await session.scalars(select(Consult).where(Consult.started_at >= since, Consult.ended_at.is_not(None)))).all()
+        mins = sorted((c.ended_at - c.started_at).total_seconds() / 60 for c in rows)
+        return ok({"title": "Consult length (minutes)", "count": len(mins), "average": round(sum(mins) / len(mins), 1) if mins else None, "median": round(mins[len(mins) // 2], 1) if mins else None})
+    if name == "ai_review":
+        rows = (await session.scalars(select(ConsultDraft).where(ConsultDraft.updated_at >= since))).all()
+        total = len(rows)
+        confirmed = sum(1 for d in rows if d.status == "confirmed")
+        edited = sum(1 for d in rows if d.edited)
+        return ok({"title": "Machine drafts and clinician review", "drafts": total, "confirmed": confirmed, "edited_by_doctor": edited,
+                   "edit_rate": round(edited / total, 3) if total else None, "note": "A high edit rate means the draft needs attention, not that doctors are wrong."})
+    if name == "devices":
+        rows = (await session.scalars(select(Device).order_by(Device.name))).all()
+        now = utcnow()
+        return ok({"title": "Desk devices", "devices": [{"id": d.id, "name": d.name, "status": d.status, "last_seen_at": d.last_seen_at,
+                                                          "online": bool(d.last_seen_at and d.last_seen_at > now - timedelta(minutes=5))} for d in rows]})
+    raise NotFound("REPORT_NOT_FOUND", "Reports: footfall, appointments, consult_duration, ai_review, devices.")
+
+
+# ---------- settings and system ----------
+SETTING_KEYS = {"clinic": {"name", "address", "phone", "hours_note", "default_language"}, "security": {"idle_minutes", "max_break_glass_per_day"}}
+
+
+class SettingIn(BaseModel):
+    value: dict
+
+
+@router.get("/settings/{key}")
+async def get_setting(key: str, principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    if key not in SETTING_KEYS:
+        raise NotFound("SETTING_NOT_FOUND", "Unknown setting group.")
+    row = await session.get(ClinicSetting, key)
+    return ok({"key": key, "value": row.value if row else {}, "allowed_fields": sorted(SETTING_KEYS[key]), "updated_at": row.updated_at if row else None})
+
+
+@router.put("/settings/{key}")
+async def put_setting(key: str, body: SettingIn, principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    if key not in SETTING_KEYS:
+        raise NotFound("SETTING_NOT_FOUND", "Unknown setting group.")
+    extra = set(body.value) - SETTING_KEYS[key]
+    if extra:
+        raise ValidationError("SETTING_FIELD_UNKNOWN", f"Unknown field: {sorted(extra)[0]}.")
+    if key == "security":
+        for f, lo, hi in (("idle_minutes", 5, 120), ("max_break_glass_per_day", 1, 20)):
+            if f in body.value and not (isinstance(body.value[f], int) and lo <= body.value[f] <= hi):
+                raise ValidationError("SETTING_VALUE_INVALID", f"{f} must be a whole number from {lo} to {hi}.")
+    row = await session.get(ClinicSetting, key) or ClinicSetting(key=key, value={})
+    old, row.value, row.updated_by, row.updated_at = row.value, body.value, principal.user_id, utcnow()
+    session.add(row)
+    add_audit(session, "settings.update", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="setting", resource_id=key,
+              details={"before": old, "after": body.value})
+    await session.commit()
+    return ok({"key": key, "value": row.value})
+
+
+@router.get("/system")
+async def system(principal: Principal = Depends(admin_only())):
+    async def ping(fn):
+        try:
+            await fn()
+            return "up"
+        except Exception as exc:
+            return f"down ({type(exc).__name__})"
+
+    async def pg():
+        async with engine.connect() as c:
+            await c.execute(text("SELECT 1"))
+    s = get_settings()
+    return ok({"version": VERSION, "env": s.env, "postgres": await ping(pg), "neo4j": await ping(graph.ping), "storage": await ping(storage.ping),
+               "providers": {"gemini": bool(s.gemini_api_key), "sarvam": bool(s.sarvam_api_key), "cartesia": bool(s.cartesia_api_key), "tts": s.tts_provider}})

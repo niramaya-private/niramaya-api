@@ -38,5 +38,6 @@ async def list_audit(
         "id": r.id, "ts": r.ts, "action": r.action, "outcome": r.outcome, "actor_role": r.actor_role,
         "actor_user_id": r.actor_user_id, "resource_type": r.resource_type, "resource_id": r.resource_id,
         "request_id": r.request_id, "details": r.details, "sealed": r.row_hash is not None,
+        "row_hash": r.row_hash, "prev_hash": r.prev_hash,
     } for r in page]
     return ok(items, {"next_before_id": page[-1].id if more and page else None, "count": len(items)})

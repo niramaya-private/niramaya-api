@@ -9,7 +9,7 @@ from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict
 from app.db import get_session, utcnow
-from app.models import (AccessGrant, Allergy, Appointment, AuditLog, CareItem, Condition, DoseEvent, LabResult, Medication, PatientNominee, Prescription,
+from app.models import (AccessGrant, AgentConversation, Allergy, Appointment, AuditLog, CareItem, Condition, DoseEvent, LabResult, Medication, PatientNominee, Prescription,
                         PrescriptionItem, PrivacyRequest, User, VisitSummary, Vital)
 from app.patients.access import authorize
 
@@ -81,6 +81,7 @@ async def export(principal: Principal = Depends(patient_only), session: AsyncSes
         "visit_summaries": [d(r) for r in await rows(VisitSummary)],
         "appointments": [d(r) for r in await rows(Appointment)],
         "access_grants": [d(r) for r in await rows(AccessGrant)],
+        "assistant_conversations": [{"id": c.id, "created_at": c.created_at, "messages": c.messages} for c in (await session.scalars(select(AgentConversation).where(AgentConversation.user_id == principal.user_id))).all()],
     }
     add_audit(session, "privacy.export", "allow", actor_user_id=principal.user_id, actor_role="patient", patient_id=p.id, ip=principal.ip)
     await session.commit()

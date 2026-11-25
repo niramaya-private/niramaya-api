@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import uuid
 from datetime import timedelta
@@ -123,10 +124,15 @@ async def transcribe_window(consult_id: uuid.UUID, flush: bool = False) -> int:
 
 
 # ---- draft ----
+_draft_locks: dict[uuid.UUID, asyncio.Lock] = {}  # one API process, so a process lock is enough
+
+
 async def refresh_draft(consult_id: uuid.UUID, force: bool = False) -> dict | None:
-    """Rebuild the draft from the transcript unless the doctor edited or confirmed it. Never raises."""
+    """Rebuild the draft from the transcript unless the doctor edited or confirmed it. Never raises.
+    Runs one at a time per consult and reads the transcript after taking its turn, so a slow model call cannot
+    overwrite a newer draft with an older one."""
     try:
-        async with SessionLocal() as s:
+        async with _draft_locks.setdefault(consult_id, asyncio.Lock()), SessionLocal() as s:
             c = await s.get(Consult, consult_id)
             if c is None:
                 return None

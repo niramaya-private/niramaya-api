@@ -31,7 +31,7 @@ async def load(session: AsyncSession, rx_id: uuid.UUID, lock: bool = False) -> t
 
 def as_dict(rx: Prescription, items: list[PrescriptionItem]) -> dict:
     return {"id": rx.id, "number": rx.number, "patient_id": rx.patient_id, "consult_id": rx.consult_id, "status": rx.status,
-            "diagnosis": rx.diagnosis, "advice": rx.advice, "follow_up_days": rx.follow_up_days, "language": rx.language,
+            "diagnosis": rx.diagnosis, "advice": rx.advice, "tests": rx.tests or [], "follow_up_days": rx.follow_up_days, "language": rx.language,
             "signed_at": rx.signed_at, "voided_at": rx.voided_at, "void_reason": rx.void_reason, "created_at": rx.created_at,
             "items": [{"id": i.id, "name": i.name, "generic": i.generic, "dose_text": i.dose_text, "times": i.times,
                        "duration_days": i.duration_days, "food": i.food, "action": i.action, "instructions": i.instructions}

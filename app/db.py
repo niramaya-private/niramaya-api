@@ -18,6 +18,7 @@ def utcnow() -> datetime:
 # create_all never alters existing tables, so additive changes go here. Every statement must be idempotent.
 MIGRATIONS = [
     "ALTER TABLE access_grants ADD COLUMN IF NOT EXISTS qr_token_id UUID",
+    "ALTER TABLE prescriptions ADD COLUMN IF NOT EXISTS tests JSON",
     "CREATE SEQUENCE IF NOT EXISTS prescription_number_seq",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_slot ON appointments (doctor_user_id, starts_at) WHERE status <> 'cancelled'",
 ]

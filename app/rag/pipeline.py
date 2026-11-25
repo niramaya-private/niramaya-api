@@ -62,7 +62,7 @@ async def _gemini(question: str, facts: list[Chunk]) -> list[dict] | None:
                                                            "required": ["text", "cites"]}}}, "required": ["sentences"]}}}
     try:
         async with httpx.AsyncClient(timeout=45) as c:
-            r = await c.post(f"https://generativelanguage.googleapis.com/v1beta/models/{get_settings().gemini_model}:generateContent", params={"key": key}, json=body)
+            r = await c.post(f"https://generativelanguage.googleapis.com/v1beta/models/{get_settings().gemini_model}:generateContent", headers={"x-goog-api-key": key}, json=body)
         r.raise_for_status()
         return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])["sentences"]
     except (httpx.HTTPError, KeyError, IndexError, ValueError):

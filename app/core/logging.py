@@ -17,4 +17,6 @@ def setup_logging() -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(logging.INFO)
+    for noisy in ("httpx", "httpcore"):  # request lines carry full URLs, keep them out of the logs
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     logging.getLogger("uvicorn.access").disabled = True

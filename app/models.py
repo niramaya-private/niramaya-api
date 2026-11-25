@@ -291,6 +291,7 @@ class Prescription(Base):
     diagnosis: Mapped[list] = mapped_column(JSON, default=list)
     advice: Mapped[list] = mapped_column(JSON, default=list)
     follow_up_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tests: Mapped[list | None] = mapped_column(JSON, nullable=True)  # tests the doctor recommends, list of strings
     language: Mapped[str] = mapped_column(String(5), default="en")
     alerts: Mapped[list | None] = mapped_column(JSON, nullable=True)  # snapshot at signing
     acknowledgements: Mapped[dict | None] = mapped_column(JSON, nullable=True)
@@ -359,3 +360,20 @@ class Chunk(Base):
     text_hash: Mapped[str] = mapped_column(String(64))
     embedding: Mapped[list] = mapped_column(Vector(EMBED_DIM))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Phase 12: care plan ----
+class CareItem(Base):
+    """One thing the doctor asked the patient to do, created when a prescription is signed. Kinds: advice, test, follow_up."""
+    __tablename__ = "care_items"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    prescription_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("prescriptions.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    text: Mapped[str] = mapped_column(String(300))
+    code: Mapped[str | None] = mapped_column(String(40), nullable=True)  # canonical analyte for tests
+    due_on: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)  # pending | received | done | dismissed | voided
+    lab_result_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)  # evidence for a test
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

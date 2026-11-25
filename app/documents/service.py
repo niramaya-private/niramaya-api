@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app import storage
 from app.config import get_settings
 from app.db import SessionLocal
+from app.careplan import service as careplan
 from app.models import Document, LabResult
 from app.providers.ocr import ExtractionError, extract_labs
 
@@ -70,6 +71,8 @@ async def process_document(doc_id: uuid.UUID) -> None:
                 s.add(LabResult(patient_id=doc.patient_id, document_id=doc.id, analyte=d.analyte[:80], value=d.value,
                                 unit=d.unit, ref_low=d.ref_low, ref_high=d.ref_high,
                                 flag=flag_for(d.value, d.ref_low, d.ref_high), status="draft"))
+            await s.flush()
+            await careplan.match_labs(s, doc.patient_id)
             doc.status = "processed"
             doc.note = note or (f"{len(drafts)} draft result(s) found. A clinician must confirm them."
                                 if drafts else "No lab values were found in this file.")

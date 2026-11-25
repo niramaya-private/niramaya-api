@@ -66,6 +66,7 @@ class DraftIn(BaseModel):
     diagnosis: list[str] = Field(default=[], max_length=20)
     medicines: list[MedDraft] = Field(default=[], max_length=30)
     advice: list[str] = Field(default=[], max_length=30)
+    tests: list[str] = Field(default=[], max_length=20)
     follow_up_days: int | None = Field(default=None, ge=1, le=365)
 
 

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app import storage
 from app.clinical.common import get_owned, parse_id, soft_delete
 from app.config import get_settings
+from app.careplan import service as careplan
 from app.core.deps import Principal, current_principal
 from app.core.envelope import ok
 from app.core.errors import AppError, Conflict, DependencyUnavailable, Forbidden, NotFound
@@ -123,6 +124,7 @@ async def _review(lab_id: str, new_status: str, body: LabReview | None, principa
                 setattr(lab, k, v)
         lab.flag = service.flag_for(lab.value, lab.ref_low, lab.ref_high)
     lab.status, lab.confirmed_by_user_id, lab.confirmed_at = new_status, principal.user_id, utcnow()
+    await careplan.match_labs(session, lab.patient_id)
     await session.commit()
     return lab
 

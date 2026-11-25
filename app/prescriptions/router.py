@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import graph_sync, storage
+from app.careplan import service as careplan
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.config import LANGUAGES, get_settings
@@ -39,6 +40,7 @@ class RxIn(BaseModel):
     items: list[ItemIn] = Field(default=[], max_length=30)
     diagnosis: list[str] = Field(default=[], max_length=20)
     advice: list[str] = Field(default=[], max_length=30)
+    tests: list[str] = Field(default=[], max_length=20)
     follow_up_days: int | None = Field(default=None, ge=1, le=365)
     language: str | None = None
 
@@ -88,7 +90,7 @@ async def from_consult(consult_id: str, principal: Principal = Depends(doctor), 
         raise Conflict("DRAFT_NOT_CONFIRMED", "Confirm the consult draft first.")
     user = await session.get(User, patient.user_id)
     rx = Prescription(patient_id=patient.id, doctor_user_id=principal.user_id, consult_id=c.id, diagnosis=d.data.get("diagnosis", []),
-                      advice=d.data.get("advice", []), follow_up_days=d.data.get("follow_up_days"), language=user.preferred_language)
+                      advice=d.data.get("advice", []), tests=d.data.get("tests", []), follow_up_days=d.data.get("follow_up_days"), language=user.preferred_language)
     session.add(rx)
     await session.flush()
     service.fill_items(session, rx, [{**m, "instructions": None} for m in d.data.get("medicines", []) if m.get("name")])
@@ -118,7 +120,7 @@ async def create(body: RxIn, principal: Principal = Depends(doctor), session: As
         raise AppError("VALIDATION_ERROR", "patient_id is required.", status=422)
     patient = await authorize(session, principal, body.patient_id, "write", "prescription")
     user = await session.get(User, patient.user_id)
-    rx = Prescription(patient_id=patient.id, doctor_user_id=principal.user_id, diagnosis=body.diagnosis, advice=body.advice,
+    rx = Prescription(patient_id=patient.id, doctor_user_id=principal.user_id, diagnosis=body.diagnosis, advice=body.advice, tests=body.tests,
                       follow_up_days=body.follow_up_days, language=body.language or user.preferred_language)
     session.add(rx)
     await session.flush()
@@ -145,7 +147,7 @@ async def update(rx_id: str, body: RxIn, principal: Principal = Depends(doctor),
     rx, items, _ = await _mine(session, principal, rx_id, "write", lock=True)
     if rx.status != "draft":
         raise Conflict("PRESCRIPTION_NOT_DRAFT", f"A {rx.status} prescription cannot be edited.")
-    rx.diagnosis, rx.advice, rx.follow_up_days = body.diagnosis, body.advice, body.follow_up_days
+    rx.diagnosis, rx.advice, rx.follow_up_days, rx.tests = body.diagnosis, body.advice, body.follow_up_days, body.tests
     if body.language:
         rx.language = body.language
     await service.replace_items(session, rx, items, rows(body.items))
@@ -171,6 +173,7 @@ async def sign(rx_id: str, body: SignIn, bg: BackgroundTasks, principal: Princip
     except AppError:
         await session.rollback()
         raise
+    await careplan.create_items(session, rx)
     add_audit(session, "prescription.sign", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="prescription",
               resource_id=str(rx.id), patient_id=patient.id, ip=principal.ip,
               details={"number": rx.number, "alerts": len(result["alerts"]), "acknowledged": len(rx.acknowledgements or {})})
@@ -188,6 +191,7 @@ async def void(rx_id: str, body: VoidIn, principal: Principal = Depends(doctor),
     if rx.status == "voided":
         raise Conflict("PRESCRIPTION_VOIDED", "This prescription is already voided.")
     rx.status, rx.voided_at, rx.void_reason = "voided", utcnow(), body.reason.strip()
+    await careplan.void_items(session, rx.id)
     add_audit(session, "prescription.void", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="prescription",
               resource_id=str(rx.id), patient_id=patient.id, ip=principal.ip, details={"number": rx.number})
     await session.commit()

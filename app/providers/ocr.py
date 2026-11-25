@@ -69,7 +69,7 @@ async def _gemini(data: bytes, mime: str, key: str) -> list[LabDraft]:
     }
     try:
         async with httpx.AsyncClient(timeout=60) as c:
-            r = await c.post(url, params={"key": key}, json=body)
+            r = await c.post(url, headers={"x-goog-api-key": key}, json=body)
         r.raise_for_status()
         text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
         items = json.loads(text)["results"]

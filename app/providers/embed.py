@@ -42,7 +42,7 @@ async def embed(texts: list[str]) -> list[list[float]]:
     try:
         async with httpx.AsyncClient(timeout=45) as c:
             r = await c.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
-                             params={"key": key}, json={"requests": [
+                             headers={"x-goog-api-key": key}, json={"requests": [
                                  {"model": "models/gemini-embedding-001", "content": {"parts": [{"text": t}]}, "outputDimensionality": DIM}
                                  for t in texts]})
         r.raise_for_status()

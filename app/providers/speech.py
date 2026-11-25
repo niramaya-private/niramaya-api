@@ -66,7 +66,7 @@ def _key() -> str:
 
 
 async def transcribe(pcm: bytes, language: str | None) -> Transcript:
-    if not _key():
+    if not _key() or MARK in pcm:  # simulator audio carries the marker, real microphone audio never does
         texts, i = [], 0
         while (j := pcm.find(MARK, i)) != -1:
             end = pcm.find(b"\x00", j + len(MARK))

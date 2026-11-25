@@ -4,6 +4,8 @@ import json
 import logging
 import re
 
+from app.careplan.analytes import canon, find_tests
+
 import httpx
 
 from app.config import get_settings
@@ -57,9 +59,12 @@ def _days(n: int, unit: str) -> int:
     return n * (30 if unit.lower().startswith("month") else 7 if unit.lower().startswith("week") else 1)
 
 
+TEST_WORD = re.compile(r"\b(test|tests|scan|x-?ray|ultrasound|ecg|ekg|blood work|investigations?|get .{0,25} done|check(?:ed)? (?:your|the)? ?(?:levels?|count))\b", re.I)
+
+
 def extract_rules(text: str) -> dict:
     sents = _sentences(text)
-    complaints, diagnosis, advice, meds = [], [], [], {}
+    complaints, diagnosis, advice, meds, tests = [], [], [], {}, []
     follow = None
     for s in sents:
         low = s.lower()
@@ -76,6 +81,10 @@ def extract_rules(text: str) -> dict:
         m = FOLLOW.search(s)
         if m:
             follow = _days(int(m.group(1)), m.group(2))
+        if TEST_WORD.search(s) and not scan_text(s):
+            for name in find_tests(s):
+                if name.lower() not in [x.lower() for x in tests]:
+                    tests.append(name)
         if ADVICE.search(s) and not scan_text(s) and s not in advice:
             advice.append(s)
         found = scan_text(s)
@@ -105,12 +114,13 @@ def extract_rules(text: str) -> dict:
         it["needs_review"] = [k for k, v in (("dose", it["dose_text"]), ("frequency", it["times"])) if not v] \
             if it["action"] == "start" else []
     return {"complaints": complaints, "diagnosis": diagnosis, "medicines": list(meds.values()), "advice": advice,
-            "follow_up_days": follow, "engine": "rules"}
+            "tests": tests, "follow_up_days": follow, "engine": "rules"}
 
 
 _SCHEMA = {"type": "OBJECT", "properties": {
     "complaints": {"type": "ARRAY", "items": {"type": "STRING"}}, "diagnosis": {"type": "ARRAY", "items": {"type": "STRING"}},
     "advice": {"type": "ARRAY", "items": {"type": "STRING"}}, "follow_up_days": {"type": "INTEGER"},
+    "tests": {"type": "ARRAY", "items": {"type": "STRING"}},
     "medicines": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
         "name": {"type": "STRING"}, "dose_text": {"type": "STRING"}, "times_per_day": {"type": "INTEGER"},
         "duration_days": {"type": "INTEGER"}, "food": {"type": "STRING"}, "action": {"type": "STRING"}},
@@ -118,15 +128,24 @@ _SCHEMA = {"type": "OBJECT", "properties": {
 _TIMES = {1: ["08:00"], 2: ["08:00", "20:00"], 3: ["08:00", "14:00", "20:00"], 4: ["07:00", "12:00", "17:00", "22:00"]}
 
 
+def _food(raw: str | None) -> str | None:
+    """Gemini answers in free words. Map to the values the app understands, or None."""
+    t = (raw or "").lower().replace("_", " ")
+    for pat, label in FOOD:
+        if pat.search(t):
+            return label
+    return None
+
+
 async def extract_gemini(text: str) -> dict:
     s = get_settings()
     body = {"contents": [{"parts": [{"text": "You are a clinical scribe. Read this doctor and patient conversation (any "
             "Indian language or mixed) and fill the schema in English. Use only what was said. Never invent a dose, "
-            "drug, diagnosis or duration. Leave a field empty if it was not said. action is start or stop.\n\n" + text}]}],
+            "drug, diagnosis or duration. Leave a field empty if it was not said. action is start or stop. tests are lab tests, scans or investigations the doctor asks the patient to get done. follow_up_days is the number of days until the review the doctor asks for (2 weeks is 14).\n\n" + text}]}],
             "generationConfig": {"responseMimeType": "application/json", "responseSchema": _SCHEMA, "temperature": 0}}
     async with httpx.AsyncClient(timeout=60) as c:
         r = await c.post(f"https://generativelanguage.googleapis.com/v1beta/models/{s.gemini_model}:generateContent",
-                         params={"key": s.gemini_api_key}, json=body)
+                         headers={"x-goog-api-key": s.gemini_api_key}, json=body)
     r.raise_for_status()
     j = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
     meds = []
@@ -135,12 +154,20 @@ async def extract_gemini(text: str) -> dict:
         n = m.get("times_per_day") or 0
         meds.append({"name": m["name"], "generic": found[0][0].generic if found else None, "dose_text": m.get("dose_text") or None,
                      "times": _TIMES.get(n, []), "duration_days": m.get("duration_days") or None,
-                     "food": m.get("food") or None, "action": "stop" if m.get("action") == "stop" else "start",
+                     "food": _food(m.get("food")), "action": "stop" if m.get("action") == "stop" else "start",
                      "source_text": "", "matched": bool(found),
                      "needs_review": [k for k, v in (("dose", m.get("dose_text")), ("frequency", n)) if not v]
                      + ([] if found else ["unknown drug"])})
+    rules = extract_rules(text)  # deterministic cross-check: keep what the rules found for tests and follow up
+    tests = list(j.get("tests", []))
+    have = {canon(x) or x.lower() for x in tests}
+    for t in rules["tests"]:
+        if (canon(t) or t.lower()) not in have:
+            tests.append(t)
+            have.add(canon(t) or t.lower())
     return {"complaints": j.get("complaints", []), "diagnosis": j.get("diagnosis", []), "medicines": meds,
-            "advice": j.get("advice", []), "follow_up_days": j.get("follow_up_days") or None, "engine": "gemini"}
+            "advice": j.get("advice", []), "tests": tests, "follow_up_days": j.get("follow_up_days") or rules["follow_up_days"],
+            "engine": "gemini"}
 
 
 async def extract(text: str) -> dict:

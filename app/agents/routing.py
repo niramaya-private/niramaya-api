@@ -62,6 +62,13 @@ async def doctor_plan(ctx: Ctx, message: str, patient_id: str | None, consult_id
     q = message.lower()
     plan: list[tuple[str, dict]] = []
     wants_patient = False
+    from app.procedures import catalogue
+    named = next((x for x in catalogue.PROCEDURES if any(n.lower() in q for n in [x["name"], *x["aliases"]])), None)
+    if named is not None:
+        pid, why = await resolve_patient(ctx, message, patient_id)
+        if not pid:
+            return [], why
+        return [("procedure_dry_check", {"patient_id": pid, "procedure_id": named["id"]})], None
     if has(q, ["procedure", "surgery", "operate", "operation", "anaesthesia", "anesthesia", "pre-op", "preop", "contrast"]):
         wants_patient = True
         pid, why = await resolve_patient(ctx, message, patient_id)

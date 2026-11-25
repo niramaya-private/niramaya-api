@@ -10,6 +10,7 @@ from app.agents.toolkit import Ctx, Fact, ToolResult, clean, tool
 from app.db import utcnow
 from app.models import AccessGrant, AgentAction, LabResult, Patient, Prescription, User
 from app.patients.access import authorize
+from app.core.errors import ValidationError
 from app.procedures import service as proc_service
 from app.safety import engine
 
@@ -31,6 +32,11 @@ class InteractionIn(BaseModel):
 
 class ConsultIn(BaseModel):
     consult_id: str = Field(max_length=40)
+
+
+class DryCheckIn(BaseModel):
+    patient_id: str = Field(max_length=40)
+    procedure_id: str = Field(max_length=40)
 
 
 class NoneIn(BaseModel):
@@ -110,6 +116,29 @@ async def procedure_check(ctx: Ctx, a: ConsultIn) -> ToolResult:
     cov = r["coverage"]
     notes = [f"Summary: {r['summary']}.", *[f"Not checked: {x}" for x in cov.get("not_checked", [])], *([cov["statement"]] if cov.get("statement") else []),
              "Rules not clinician reviewed. " + r["notice"]]
+    return ToolResult(out, notes, deterministic=True)
+
+
+@tool("procedure_dry_check", "Check a named procedure against one patient's record without saving anything. The rules decide, the assistant only quotes them.", "doctor", DryCheckIn)
+async def procedure_dry_check(ctx: Ctx, a: DryCheckIn) -> ToolResult:
+    from types import SimpleNamespace
+    from app.procedures import catalogue
+    from app.procedures.rules import evaluate
+    proc = catalogue.BY_ID.get(a.procedure_id)
+    if proc is None:
+        raise ValidationError("PROCEDURE_UNKNOWN", "That procedure is not in the catalogue.")
+    p = await authorize(ctx.session, ctx.principal, a.patient_id, "read", "agent_procedure_check")
+    facts = await proc_service.facts_for(ctx.session, p, SimpleNamespace(body_area=None))
+    r = evaluate(proc, facts)
+    out = []
+    for f in r["findings"]:
+        src = f["sources"][0] if f["sources"] else {"type": "procedure", "id": proc["id"], "label": proc["name"]}
+        out.append(Fact.of(f"{f['severity'].upper().replace('_', ' ')}: {f['title']}. {f['why']}", src["type"], src["id"], src["label"], True))
+    if not out:
+        out.append(Fact.of(f"Nothing found in the data we have for {proc['name']}.", "procedure", proc["id"], proc["name"], True))
+    cov = r["coverage"]
+    notes = [f"Summary: {r['summary']}.", *[f"Not checked: {x}" for x in cov.get("not_checked", [])], *([cov["statement"]] if cov.get("statement") else []),
+             "Nothing was saved. Open a consult to plan this procedure, record reasons and ask the patient to confirm.", "Rules not clinician reviewed."]
     return ToolResult(out, notes, deterministic=True)
 
 

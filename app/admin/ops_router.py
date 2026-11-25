@@ -22,6 +22,8 @@ from app.core.errors import Conflict, Forbidden, NotFound, ValidationError
 from app.db import engine, get_session, utcnow
 from app.drugs import knowledge
 from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
+from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS, HOLD, HOLD_LABEL, LAB_LABEL, PROCEDURES, RULESET
+from app.procedures.rules import MAX_LAB_AGE_DAYS
 from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
@@ -36,7 +38,15 @@ class Decision(BaseModel):
 def appr(a: Approval, names: dict) -> dict:
     return {"id": a.id, "action": a.action, "summary": a.summary, "status": a.status, "requested_by": names.get(a.requested_by),
             "requested_by_id": a.requested_by, "decided_by": names.get(a.decided_by), "note": a.note, "created_at": a.created_at,
-            "decided_at": a.decided_at, "expires_at": a.expires_at}
+            "decided_at": a.decided_at, "expires_at": a.expires_at, "detail": _detail(a)}
+
+
+def _detail(a: Approval) -> dict | None:
+    """A critical procedure override shows the finding, the rule and the doctor's reason. Never the check id, so nobody can walk to the patient."""
+    if a.action != "procedure.override":
+        return None
+    p = a.payload or {}
+    return {"finding_key": p.get("finding_key"), "rule_id": p.get("rule_id"), "reason": p.get("reason")}
 
 
 async def _names(session: AsyncSession, ids: set) -> dict:
@@ -277,7 +287,8 @@ async def reports(name: str, days: int = Query(14, ge=1, le=90), principal: Prin
 
 
 # ---------- settings and system ----------
-SETTING_KEYS = {"clinic": {"name", "address", "phone", "hours_note", "default_language"}, "security": {"idle_minutes", "max_break_glass_per_day"}}
+SETTING_KEYS = {"clinic": {"name", "address", "phone", "hours_note", "default_language"}, "security": {"idle_minutes", "max_break_glass_per_day"},
+                "procedure_second_review": {"on"}}
 
 
 class SettingIn(BaseModel):
@@ -289,7 +300,8 @@ async def get_setting(key: str, principal: Principal = Depends(admin_only()), se
     if key not in SETTING_KEYS:
         raise NotFound("SETTING_NOT_FOUND", "Unknown setting group.")
     row = await session.get(ClinicSetting, key)
-    return ok({"key": key, "value": row.value if row else {}, "allowed_fields": sorted(SETTING_KEYS[key]), "updated_at": row.updated_at if row else None})
+    value = row.value if row else ({"on": True} if key == "procedure_second_review" else {})  # same default the doctor side uses
+    return ok({"key": key, "value": value, "allowed_fields": sorted(SETTING_KEYS[key]), "updated_at": row.updated_at if row else None})
 
 
 @router.put("/settings/{key}")
@@ -303,6 +315,8 @@ async def put_setting(key: str, body: SettingIn, principal: Principal = Depends(
         for f, lo, hi in (("idle_minutes", 5, 120), ("max_break_glass_per_day", 1, 20)):
             if f in body.value and not (isinstance(body.value[f], int) and lo <= body.value[f] <= hi):
                 raise ValidationError("SETTING_VALUE_INVALID", f"{f} must be a whole number from {lo} to {hi}.")
+    if key == "procedure_second_review" and not isinstance(body.value.get("on"), bool):
+        raise ValidationError("SETTING_VALUE_INVALID", "on must be true or false.")
     row = await session.get(ClinicSetting, key) or ClinicSetting(key=key, value={})
     old, row.value, row.updated_by, row.updated_at = row.value, body.value, principal.user_id, utcnow()
     session.add(row)
@@ -382,3 +396,37 @@ async def resolve_privacy(req_id: str, body: Resolve, principal: Principal = Dep
     add_audit(session, "privacy.request_resolve", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="privacy_request", resource_id=str(r.id), patient_id=r.patient_id, details={"outcome": body.outcome})
     await session.commit()
     return ok({"id": r.id, "status": r.status})
+
+
+# ---------- safety rules (read only, spec 0020) ----------
+def _rule_rows() -> list[dict]:
+    """Every rule id the engine can emit, taken from the catalogue vocabulary. All unreviewed: the rules are a prototype starting set."""
+    base = {"review_status": "unreviewed", "owner": "unassigned", "source": "prototype", "reviewed_by": None, "reviewed_at": None}
+    rows = [
+        {"id": "PROC-ALG-001", "kind": "ALLERGY_CONFLICT", "severity": "stop", "text": "A recorded allergy matches an agent the procedure commonly involves. Mild reactions are a Check, anything else is a Stop.",
+         "applies_to": sorted(AGENTS)},
+        {"id": "PROC-DATA-001", "kind": "DATA_MISSING", "severity": "not_checked", "text": "No allergy information on file. An empty list may mean nobody asked.", "applies_to": ["allergies"]},
+        {"id": "PROC-DATA-002", "kind": "DATA_MISSING", "severity": "not_checked", "text": "No medicine list on file. Blood thinners and diabetes medicines change the plan.", "applies_to": ["medicines"]},
+    ]
+    rows += [{"id": f"PROC-HOLD-{c[:3].upper()}", "kind": "HOLD_DRUG", "severity": "stop or check",
+              "text": f"{HOLD_LABEL[c].capitalize()} affects the procedure. Anticoagulants before a high or moderate bleeding procedure are a Stop, others a Check.", "applies_to": [c]} for c in HOLD]
+    rows += [{"id": f"PROC-COND-{c[:4].upper()}", "kind": "CONDITION_RISK", "severity": "stop or check",
+              "text": f"{COND_LABEL[c].capitalize()} raises the risk for the procedure. Review before going ahead.", "applies_to": [c]} for c in CONDITIONS]
+    rows += [
+        {"id": "PROC-LAB-001", "kind": "LAB_MISSING", "severity": "not_checked", "text": "The procedure needs a recent value for this test and none is on file.", "applies_to": sorted(LAB_LABEL)},
+        {"id": "PROC-LAB-002", "kind": "LAB_MISSING", "severity": "not_checked", "text": "A machine read lab value is a draft and is not used until a clinician confirms it.", "applies_to": sorted(LAB_LABEL)},
+        {"id": "PROC-LAB-003", "kind": "LAB_STALE", "severity": "not_checked", "text": f"Values older than {MAX_LAB_AGE_DAYS} days are not used. Repeat the test.", "applies_to": sorted(LAB_LABEL)},
+        {"id": "PROC-LAB-004", "kind": "LAB_OUT_OF_RANGE", "severity": "stop or check", "text": "A confirmed value is out of range before the procedure. Severe values are a Stop.", "applies_to": sorted(LAB_LABEL)},
+        {"id": "PROC-SITE-001", "kind": "SITE_UNCLEAR", "severity": "stop", "text": "A procedure with a side needs left, right or both on the plan.", "applies_to": ["laterality"]},
+        {"id": "PROC-SITE-002", "kind": "SITE_UNCLEAR", "severity": "stop", "text": "The planned side differs from the side recorded unwell. Confirm with the patient.", "applies_to": ["laterality"]},
+        {"id": "PROC-SITE-003", "kind": "PRIOR_SURGERY_SITE", "severity": "info", "text": "An earlier operation is recorded at the planned site. Scarring or an implant may be present.", "applies_to": ["laterality"]},
+    ]
+    return [{**r, **base} for r in rows]
+
+
+@router.get("/safety-rules")
+async def safety_rules(principal: Principal = Depends(admin_only())):
+    """Read only view of the procedure catalogue and the rule ids. Nothing here is clinician reviewed, and every row says so."""
+    procs = [{"id": p["id"], "name": p["name"], "category": p["category"], "uses": p["uses"], "hold": p["hold"], "conditions": p["conditions"],
+              "labs": p["labs"], "laterality": p["laterality"], "bleeding": p["bleeding"]} for p in PROCEDURES]
+    return ok({"ruleset": RULESET, "procedures": procs, "rules": _rule_rows(), "labels": {"agents": AGENT_LABEL, "hold": HOLD_LABEL, "conditions": COND_LABEL, "labs": LAB_LABEL}})

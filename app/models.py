@@ -244,6 +244,10 @@ class Consult(Base):
     next_seq: Mapped[int] = mapped_column(Integer, default=1)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    planned_procedure: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    planned_procedure_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    body_area: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [{area, side}]
+    plan_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class TranscriptSegment(Base):
@@ -548,3 +552,61 @@ class PrivacyRequest(Base):
     resolution_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ---- Procedure safety (spec 0020) ----
+class ProcedureCheck(Base):
+    __tablename__ = "procedure_checks"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    consult_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("consults.id", ondelete="CASCADE"), index=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    procedure: Mapped[str] = mapped_column(String(160))
+    procedure_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    findings: Mapped[list] = mapped_column(JSON)
+    coverage: Mapped[dict] = mapped_column(JSON)
+    summary: Mapped[str] = mapped_column(String(20))  # stop | check | nothing_found
+    engine: Mapped[str] = mapped_column(String(20))
+    created_by: Mapped[uuid.UUID] = mapped_column(Uuid)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProcedureOverride(Base):
+    __tablename__ = "procedure_overrides"
+    __table_args__ = (UniqueConstraint("check_id", "finding_key", name="uq_override_finding"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    check_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("procedure_checks.id", ondelete="CASCADE"), index=True)
+    finding_key: Mapped[str] = mapped_column(String(80))
+    reason: Mapped[str] = mapped_column(String(400))
+    user_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)  # second review, when the clinic requires it
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PatientFlag(Base):
+    """A finding the patient is asked to confirm in their own words. Their answer is shown to the doctor."""
+    __tablename__ = "patient_flags"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    check_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("procedure_checks.id", ondelete="CASCADE"), index=True)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    finding_key: Mapped[str] = mapped_column(String(80))
+    question: Mapped[str] = mapped_column(String(300))
+    question_local: Mapped[str | None] = mapped_column(String(600), nullable=True)
+    language: Mapped[str] = mapped_column(String(5), default="en")
+    procedure: Mapped[str] = mapped_column(String(160))
+    answer: Mapped[str | None] = mapped_column(String(10), nullable=True)  # yes | no | not_sure
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PatientBodyArea(Base):
+    __tablename__ = "patient_body_areas"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    area: Mapped[str] = mapped_column(String(40))
+    side: Mapped[str | None] = mapped_column(String(8), nullable=True)  # left | right | both
+    status: Mapped[str] = mapped_column(String(10), default="unwell")  # unwell | operated | implant
+    note: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    source: Mapped[str] = mapped_column(String(10), default="doctor")  # doctor | patient
+    confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
+    noted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

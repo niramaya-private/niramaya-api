@@ -25,6 +25,10 @@ MIGRATIONS = [
     "ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_last_step BIGINT",
     "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS prev_hash VARCHAR(64)",
     "ALTER TABLE audit_log ADD COLUMN IF NOT EXISTS row_hash VARCHAR(64)",
+    "ALTER TABLE consults ADD COLUMN IF NOT EXISTS planned_procedure VARCHAR(160)",
+    "ALTER TABLE consults ADD COLUMN IF NOT EXISTS planned_procedure_id VARCHAR(40)",
+    "ALTER TABLE consults ADD COLUMN IF NOT EXISTS body_area JSON",
+    "ALTER TABLE consults ADD COLUMN IF NOT EXISTS plan_confirmed BOOLEAN DEFAULT FALSE",
     "CREATE SEQUENCE IF NOT EXISTS prescription_number_seq",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_slot ON appointments (doctor_user_id, starts_at) WHERE status <> 'cancelled'",
 ]

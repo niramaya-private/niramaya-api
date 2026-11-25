@@ -90,7 +90,12 @@ async def _finish(lang: str, intent: str, engine_name: str, kept: list[dict], ci
             text, ok = await speech.translate(text, "en", lang)
             translated = translated or ok
         yield {"type": "sentence", "text": text, "cites": k["cites"], "original": k["text"] if lang != "en" else None}
-    yield {"type": "citations", "items": {i: cites[i] for k in kept for i in k["cites"]}}
+    items = {i: cites[i] for k in kept for i in k["cites"]}
+    if viewer == "patient":  # the sources a patient reads are also addressed to them
+        for c in items.values():
+            for a, b in SECOND_PERSON:
+                c["text"] = c["text"].replace(a, b)
+    yield {"type": "citations", "items": items}
     yield {"type": "done", "intent": intent, "engine": engine_name, "language": lang, "translated": translated, "trimmed": trimmed,
            "disclaimer": guard.msg(lang, "disclaimer")}
 

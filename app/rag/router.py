@@ -123,7 +123,7 @@ async def voice_turn(audio: UploadFile = File(...), language: str = Form("en"), 
         raise AppError("NO_SPEECH", "I could not hear a question. Please try again.", status=422)
     body = AskIn(question=t.text, language=language)
     p = await _open(session, principal, "me", body)
-    result = await pipeline.collect(pipeline.run(p.id, t.text, language))
+    result = await pipeline.collect(pipeline.run(p.id, t.text, language, "patient"))
     spoken = " ".join(s["text"] for s in result["sentences"]) or result.get("message") or guard.msg(language, "unavailable")
     audio_b64, audio_engine, audio_error = None, None, None
     try:

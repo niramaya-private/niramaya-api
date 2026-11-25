@@ -7,6 +7,7 @@ import base64
 import io
 import logging
 import math
+import os
 import struct
 import wave
 from dataclasses import dataclass
@@ -122,9 +123,40 @@ def _beeps(text: str) -> bytes:
     return wav_bytes(bytes(out), rate)
 
 
+# One calm voice per language (Cartesia voice ids, chosen from its public voice list). Override one with CARTESIA_VOICE_<LANG>.
+CARTESIA_VOICES = {
+    "en": "db6b0ed5-d5d3-463d-ae85-518a07d3c2b4", "hi": "e6b71342-48f1-4c70-a13a-d197b176ff24", "ta": "fb7d8d97-9730-4165-bd79-36b5ce61b5f2",
+    "te": "4418bb06-8329-49a1-bb11-53bb64ca0547", "kn": "414a9c07-766e-4eab-87b2-805d424516e8", "ml": "1dfdbd43-1273-4b59-a6ee-73695681486a",
+    "bn": "9c35520a-73f9-4c9e-b6c6-69027a3819bd", "mr": "fc0401bc-6eb0-4468-946c-fea5594522b4",
+}
+
+
+async def _cartesia(text: str, language: str) -> bytes:
+    s = get_settings()
+    voice = os.environ.get(f"CARTESIA_VOICE_{language.upper()}") or CARTESIA_VOICES.get(language) or CARTESIA_VOICES["en"]
+    async with httpx.AsyncClient(timeout=45) as c:
+        r = await c.post("https://api.cartesia.ai/tts/bytes",
+                         headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
+                         json={"model_id": s.cartesia_model, "transcript": text[:1500], "voice": {"mode": "id", "id": voice},
+                               "language": language if language in CARTESIA_VOICES else "en",
+                               "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": 24000}})
+    r.raise_for_status()
+    if len(r.content) < 200:
+        raise httpx.HTTPError("empty audio")
+    return wav_bytes(r.content, 24000)  # proper header, so every player accepts it
+
+
 async def synthesize(text: str, language: str) -> tuple[bytes, str]:
-    """Returns (wav bytes, engine)."""
+    """Returns (wav bytes, engine). Cartesia speaks when its key is set, then Sarvam, then an offline stand-in."""
+    pref = get_settings().tts_provider
+    if get_settings().cartesia_api_key and pref in ("auto", "cartesia"):
+        try:
+            return await _cartesia(text, language), "cartesia"
+        except httpx.HTTPError as exc:
+            log.warning("cartesia tts failed (%s), trying the next voice", type(exc).__name__)
     if not _key():
+        if get_settings().cartesia_api_key and pref != "sarvam":
+            raise SpeechError("Text to speech is unavailable.")
         return _beeps(text), "fake"
     s = get_settings()
     try:

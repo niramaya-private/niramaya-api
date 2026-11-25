@@ -25,10 +25,14 @@ class Settings(BaseSettings):
     field_key: str = ""
     gemini_api_key: str = ""
     sarvam_api_key: str = ""
+    tts_provider: str = "auto"  # auto (Cartesia, then Sarvam, then offline), cartesia, or sarvam
+    cartesia_api_key: str = ""
+    cartesia_model: str = "sonic-3"
+    openfda_api_key: str = ""
     sarvam_stt_model: str = "saaras:v3"
     sarvam_translate_model: str = "mayura:v1"
-    sarvam_tts_model: str = "bulbul:v2"
-    sarvam_tts_speaker: str = "anushka"
+    sarvam_tts_model: str = "bulbul:v3"
+    sarvam_tts_speaker: str = "ritu"
     gemini_model: str = "gemini-2.5-flash"
 
     access_ttl_min: int = 15

@@ -49,8 +49,8 @@ class AskIn(BaseModel):
     @field_validator("language")
     @classmethod
     def _l(cls, v):
-        if v not in LANGUAGES:
-            raise ValueError(f"must be one of {', '.join(LANGUAGES)}")
+        if v != "auto" and v not in LANGUAGES:
+            raise ValueError(f"auto or one of {', '.join(LANGUAGES)}")
         return v
 
 
@@ -58,7 +58,18 @@ def _sse(ev: dict) -> str:
     return f"event: {ev['type']}\ndata: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
 
 
+def _resolve_language(question: str, chosen: str, preferred: str | None) -> str:
+    """auto: read the script of the question. Devanagari is Hindi or Marathi, so the profile language breaks the tie."""
+    if chosen != "auto":
+        return chosen
+    g = speech.guess_language(question)
+    if g == "hi" and preferred == "mr":
+        return "mr"
+    return g
+
+
 async def _open(session: AsyncSession, principal: Principal, patient_id: str, body: AskIn):
+    body.language = _resolve_language(body.question, body.language, principal.user.preferred_language)
     p = await authorize(session, principal, patient_id, "read", "assistant")
     _rate(principal.user_id)
     intent = pipeline.guard.classify(body.question)
@@ -102,10 +113,12 @@ def _pcm(data: bytes) -> bytes:
 
 
 @router.post("/voice/turn")
-async def voice_turn(audio: UploadFile = File(...), language: str = Form("en"), principal: Principal = Depends(require_role("patient")),
+async def voice_turn(audio: UploadFile = File(...), language: str = Form("auto"), principal: Principal = Depends(require_role("patient")),
                      session: AsyncSession = Depends(get_session)):
-    """Speak a question, get a cited answer back as text and audio. Patient only, about their own record."""
-    if language not in LANGUAGES:
+    """Speak a question, get a cited answer back as text and audio. Patient only, about their own record.
+    language is "auto" (default): the spoken language is detected and the answer comes back in it. A language code is a hint
+    used only when detection fails."""
+    if language != "auto" and language not in LANGUAGES:
         raise AppError("VALIDATION_ERROR", "Unsupported language.", status=422)
     data = await audio.read(2_000_000 + 1)
     if len(data) > 2_000_000:
@@ -116,12 +129,14 @@ async def voice_turn(audio: UploadFile = File(...), language: str = Form("en"), 
     if len(pcm) > 16000 * 2 * 30:
         raise AppError("AUDIO_TOO_LONG", "Keep the question under 30 seconds.", status=413)
     try:
-        t = await speech.transcribe(pcm, language)
+        t = await speech.transcribe(pcm, None)  # always detect, the patient may switch language between turns
     except speech.SpeechError:
         raise AppError("STT_UNAVAILABLE", "Speech recognition is unavailable. Type your question instead.", status=503)
     if not t.text:
         raise AppError("NO_SPEECH", "I could not hear a question. Please try again.", status=422)
-    body = AskIn(question=t.text, language=language)
+    detected = (t.language or "").lower()
+    language = detected if detected in LANGUAGES else (language if language in LANGUAGES else (principal.user.preferred_language or "en"))
+    body = AskIn(question=t.text, language=language)  # already resolved above
     p = await _open(session, principal, "me", body)
     result = await pipeline.collect(pipeline.run(p.id, t.text, language, "patient"))
     spoken = " ".join(s["text"] for s in result["sentences"]) or result.get("message") or guard.msg(language, "unavailable")
@@ -131,5 +146,5 @@ async def voice_turn(audio: UploadFile = File(...), language: str = Form("en"), 
         audio_b64 = base64.b64encode(wav).decode()
     except speech.SpeechError:
         audio_error = "TTS_UNAVAILABLE"
-    return ok({"transcript": t.text, "heard_language": t.language, "answer": result, "spoken_text": spoken, "audio_wav_base64": audio_b64,
+    return ok({"transcript": t.text, "heard_language": t.language, "answer_language": language, "answer": result, "spoken_text": spoken, "audio_wav_base64": audio_b64,
                "audio_engine": audio_engine, "audio_error": audio_error, "stt_engine": t.engine})

@@ -1,7 +1,7 @@
 import secrets
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -104,17 +104,26 @@ async def revoke(device_id: str, principal: Principal = Depends(admin_only()),
 
 
 @router.get("/{device_id}/camera")
-async def camera_frame(device_id: str, principal: Principal = Depends(admin_only())):
-    """The latest debug frame a device sent (only devices built with the view option send them). Gone after a minute."""
+async def camera_frame(device_id: str, after: int = Query(-1), principal: Principal = Depends(admin_only())):
+    """The latest debug frame a device sent (only devices built with the view option send them). With ?after=N it waits up to
+    3 seconds for a frame newer than N, so a viewer that loops gets each frame as soon as it arrives. Gone after a minute."""
+    import asyncio
     import time
 
     from fastapi.responses import Response
 
     from app.hardware.router import DEBUG_FRAMES
-    f = DEBUG_FRAMES.get(str(parse_id(device_id)))
-    if f is None or time.time() - f["at"] > 60:
-        raise NotFound("NO_CAMERA_FRAME", "This device has not sent a camera frame in the last minute. It needs the view build.")
-    return Response(f["jpg"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+    key = str(parse_id(device_id))
+    deadline = time.time() + 3
+    while True:
+        f = DEBUG_FRAMES.get(key)
+        if f is not None and time.time() - f["at"] <= 60 and (f["frames"] > after or time.time() >= deadline):
+            break
+        if time.time() >= deadline:
+            raise NotFound("NO_CAMERA_FRAME", "This device has not sent a camera frame in the last minute. It needs the view build.")
+        await asyncio.sleep(0.04)
+    return Response(f["jpg"], media_type="image/jpeg", headers={"Cache-Control": "no-store", "X-Cam-Frames": str(f["frames"]), "X-Cam-Candidates": str(f["candidates"]),
+                                                                  "X-Cam-Decoded": str(f["decoded"]), "X-Cam-Age": f"{time.time() - f['at']:.1f}"})
 
 
 @router.get("/{device_id}/camera/status")

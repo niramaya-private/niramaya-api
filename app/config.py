@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     sarvam_tts_model: str = "bulbul:v3"
     sarvam_tts_speaker: str = "ritu"
     gemini_model: str = "gemini-2.5-flash"
+    llm_provider: str = "auto"  # auto (OpenRouter, then Gemini, then offline), openrouter, gemini or fake
+    openrouter_api_key: str = ""
+    openrouter_model: str = "google/gemini-2.5-flash"
 
     access_ttl_min: int = 15
     refresh_ttl_days: int = 30

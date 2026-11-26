@@ -1,8 +1,9 @@
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 UV_LINK_MODE=copy
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+# ffmpeg turns browser microphone chunks (webm or ogg opus) into 16 kHz PCM for speech to text.
 # WeasyPrint needs Pango, and the Noto fonts cover Devanagari, Malayalam, Tamil, Telugu, Kannada and Bengali.
-RUN apt-get update && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core poppler-utils \
+RUN apt-get update && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core poppler-utils ffmpeg \
  && fc-cache -f && rm -rf /var/lib/apt/lists/*
 WORKDIR /srv
 COPY pyproject.toml uv.lock ./

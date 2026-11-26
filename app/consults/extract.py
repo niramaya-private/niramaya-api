@@ -48,6 +48,10 @@ FOOD = [(re.compile(r"after (?:food|meals?)", re.I), "after_food"), (re.compile(
         (re.compile(r"(?:with|during) (?:food|meals?)", re.I), "with_food"), (re.compile(r"empty stomach", re.I), "empty_stomach")]
 
 
+ORDER = re.compile(r"\b(prescrib\w*|give|giving|start|starting|put you on|continue|stop|discontinue|add|advise|recommend|tablets?|capsules?|syrup|injection|ointment|cream|lijiye|le lijiye)\b|लीजिए|दवा", re.I)
+TAKES = re.compile(r"\b(i take|i am taking|i'm taking|i was taking|i have been taking|i took|do you take|are you taking|have you taken|she takes|he takes)\b", re.I)
+
+
 def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?।])\s+|\n+", text) if s.strip()]
 
@@ -117,6 +121,8 @@ def extract_rules(text: str) -> dict:
             for pat, label in FOOD:
                 if pat.search(seg) or (len(found) == 1 and pat.search(s)):
                     item["food"] = label
+    # a drug name alone is not an order: "I take warfarin" or "have you taken ibuprofen" prescribes nothing
+    meds = {k: it for k, it in meds.items() if it["dose_text"] or it["times"] or it["duration_days"] or (ORDER.search(it["source_text"]) and not TAKES.search(it["source_text"]))}
     for it in meds.values():
         it["matched"] = True
         it["needs_review"] = [k for k, v in (("dose", it["dose_text"]), ("frequency", it["times"])) if not v] \
@@ -170,6 +176,8 @@ def extract_rules_segments(segs: list[dict]) -> dict:
         if not asked:
             for sent in _sentences(_digits(x["text"])):
                 low = sent.lower()
+                if x["speaker"] == "doctor" and QUESTION.search(sent):  # "Any breathlessness?" asks, it does not say
+                    continue
                 for pat in PAINFUL:
                     m = pat.search(low)
                     if m and not NEGATED.search(low[:m.start()]):

@@ -11,9 +11,10 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
 from app.config import get_settings
 from app.core.errors import AppError
+from app.audit.service import add_audit
 from app.db import SessionLocal
 from app.hardware.device_auth import authenticate
-from app.models import User
+from app.models import Device, User
 
 log = logging.getLogger("niramaya.camera")
 router = APIRouter(tags=["camera"])
@@ -68,20 +69,37 @@ async def device_stream(ws: WebSocket):
 
 @router.websocket("/api/admin/camera/{device_id}/ws")
 async def watch(ws: WebSocket, device_id: str):
-    """Admin viewer. ?token=<admin access token with the authenticator flag>. Close 4401 sign in again, 4403 not an admin."""
+    """Admin viewer. The first message must be {"token": <admin access token with the authenticator flag>} (a query string token is
+    still accepted for old clients, but proxies log URLs). Close 4401 sign in again, 4403 not an admin, 4404 no such device."""
+    await ws.accept()
+    token = ws.query_params.get("token", "")
+    if not token:
+        try:
+            first = json.loads(await asyncio.wait_for(ws.receive_text(), timeout=5))
+            token = first.get("token", "") if isinstance(first, dict) else ""
+        except (asyncio.TimeoutError, ValueError, WebSocketDisconnect, RuntimeError):
+            return await _close(ws, 4401, "invalid_or_expired_token")
     try:
-        claims = jwt.decode(ws.query_params.get("token", ""), get_settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub", "typ"]})
+        claims = jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub", "typ"]})
         if claims.get("typ") != "access":
             raise jwt.PyJWTError()
     except jwt.PyJWTError:
-        return await ws.close(code=4401, reason="invalid_or_expired_token")
+        return await _close(ws, 4401, "invalid_or_expired_token")
     if claims.get("role") != "admin" or not claims.get("mfa"):
-        return await ws.close(code=4403, reason="admin_with_authenticator_required")
+        return await _close(ws, 4403, "admin_with_authenticator_required")
+    try:
+        dev_uuid = uuid.UUID(device_id)
+    except ValueError:
+        return await _close(ws, 4404, "no_such_device")
     async with SessionLocal() as s:
         u = await s.get(User, uuid.UUID(claims["sub"]))
-    if u is None or u.disabled or u.role != "admin":
-        return await ws.close(code=4403, reason="admin_with_authenticator_required")
-    await ws.accept()
+        dev = await s.get(Device, dev_uuid)
+        if u is None or u.disabled or u.role != "admin":
+            return await _close(ws, 4403, "admin_with_authenticator_required")
+        if dev is None or dev.status != "active":
+            return await _close(ws, 4404, "no_such_device")
+        add_audit(s, "device.camera_view", "allow", actor_user_id=u.id, actor_role="admin", resource_type="device", resource_id=str(dev.id))
+        await s.commit()
     VIEWERS.setdefault(device_id, set()).add(ws)
     try:
         if device_id in LATEST:
@@ -92,3 +110,10 @@ async def watch(ws: WebSocket, device_id: str):
         pass
     finally:
         VIEWERS.get(device_id, set()).discard(ws)
+
+
+async def _close(ws: WebSocket, code: int, reason: str) -> None:
+    try:
+        await ws.close(code=code, reason=reason)
+    except RuntimeError:
+        pass

@@ -1,9 +1,13 @@
+import uuid
+from datetime import date, datetime, timedelta
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import Principal, admin_only
 from app.core.envelope import ok
+from app.admin.service import TZ
 from app.db import get_session
 from app.models import AuditLog
 
@@ -18,6 +22,9 @@ async def list_audit(
     outcome: str | None = Query(None, pattern="^(allow|deny|error)$"),
     actor_role: str | None = Query(None, max_length=20),
     search: str | None = Query(None, max_length=60, alias="q"),
+    actor_user_id: uuid.UUID | None = None,
+    since: date | None = None,
+    until: date | None = None,
     principal: Principal = Depends(admin_only()),
     session: AsyncSession = Depends(get_session),
 ):
@@ -30,8 +37,14 @@ async def list_audit(
         q = q.where(AuditLog.outcome == outcome)
     if actor_role:
         q = q.where(AuditLog.actor_role == actor_role)
+    if actor_user_id:
+        q = q.where(AuditLog.actor_user_id == actor_user_id)
+    if since:
+        q = q.where(AuditLog.ts >= datetime.combine(since, datetime.min.time(), tzinfo=TZ))
+    if until:
+        q = q.where(AuditLog.ts < datetime.combine(until + timedelta(days=1), datetime.min.time(), tzinfo=TZ))
     if search:
-        q = q.where(AuditLog.action.ilike(f"%{search}%") | AuditLog.resource_type.ilike(f"%{search}%"))
+        q = q.where(AuditLog.action.ilike(f"%{search}%") | AuditLog.resource_type.ilike(f"%{search}%") | AuditLog.resource_id.ilike(f"%{search}%"))
     rows = (await session.scalars(q)).all()
     page, more = rows[:limit], len(rows) > limit
     items = [{

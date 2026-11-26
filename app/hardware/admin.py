@@ -3,7 +3,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.audit.service import add_audit
@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api/admin/devices", tags=["devices"])
 
 
 class DeviceIn(BaseModel):
-    name: str = Field(min_length=2, max_length=80)
+    name: str = Field(default="", max_length=80)
     doctor: str | None = Field(default=None, max_length=160, description="Doctor's email or phone")
 
 
@@ -42,22 +42,32 @@ async def _doctor(session: AsyncSession, ident: str | None) -> User | None:
 @router.post("", status_code=201)
 async def register(body: DeviceIn, principal: Principal = Depends(admin_only()),
                    session: AsyncSession = Depends(get_session)):
+    if len(body.name.strip()) < 2:
+        raise ValidationError("VALIDATION_ERROR", "Give the device a name of at least two characters.")
     doctor = await _doctor(session, body.doctor)
     secret = secrets.token_hex(32)
     dev = Device(name=body.name.strip(), secret_enc=encrypt(secret), doctor_user_id=doctor.id if doctor else None)
     session.add(dev)
+    await session.flush()
     add_audit(session, "device.register", "allow", actor_user_id=principal.user_id, actor_role="admin",
-              resource_type="device", ip=principal.ip, details={"name": dev.name})
+              resource_type="device", resource_id=str(dev.id), ip=principal.ip, details={"name": dev.name})
     await session.commit()
     return ok({**d(dev, doctor), "secret": secret, "note": "Copy the secret now. It is never shown again."})
 
 
 @router.get("")
-async def list_devices(principal: Principal = Depends(admin_only()),
-                       session: AsyncSession = Depends(get_session)):
-    rows = (await session.execute(select(Device, User).outerjoin(User, User.id == Device.doctor_user_id)
-                                  .order_by(Device.created_at.desc()))).all()
-    return ok([d(x, u) for x, u in rows])
+async def list_devices(q: str | None = Query(None, max_length=80), status: str | None = Query(None, pattern="^(active|revoked)$"),
+                       limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0),
+                       principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    stmt = select(Device, User).outerjoin(User, User.id == Device.doctor_user_id)
+    if status:
+        stmt = stmt.where(Device.status == status)
+    if q:
+        like = f"%{q.strip().lower()}%"
+        stmt = stmt.where(func.lower(Device.name).like(like) | func.lower(func.coalesce(User.name, "")).like(like))
+    total = await session.scalar(select(func.count()).select_from(stmt.subquery()))
+    rows = (await session.execute(stmt.order_by(Device.created_at.desc()).limit(limit).offset(offset))).all()
+    return ok([d(x, u) for x, u in rows], {"total": total, "limit": limit, "offset": offset})
 
 
 async def _get(session: AsyncSession, device_id: str) -> Device:
@@ -72,7 +82,11 @@ async def assign(device_id: str, body: DeviceIn, principal: Principal = Depends(
                  session: AsyncSession = Depends(get_session)):
     dev = await _get(session, device_id)
     doctor = await _doctor(session, body.doctor)
+    if dev.status == "revoked":
+        raise Conflict("DEVICE_REVOKED", "A revoked device cannot be assigned. Register a new one.")
     dev.doctor_user_id = doctor.id if doctor else None
+    add_audit(session, "device.assign", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="device", resource_id=str(dev.id),
+              ip=principal.ip, details={"doctor_user_id": str(doctor.id) if doctor else None})
     await session.commit()
     return ok(d(dev, doctor))
 

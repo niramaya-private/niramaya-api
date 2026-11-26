@@ -58,18 +58,20 @@ async def _names(session: AsyncSession, ids: set) -> dict:
 
 
 @router.get("/approvals")
-async def list_approvals(status: str | None = Query(None, pattern="^(pending|approved|rejected|expired)$"), principal: Principal = Depends(admin_only()),
+async def list_approvals(status: str | None = Query(None, pattern="^(pending|approved|rejected|expired)$"), limit: int = Query(50, ge=1, le=100),
+                         offset: int = Query(0, ge=0), principal: Principal = Depends(admin_only()),
                          session: AsyncSession = Depends(get_session)):
     now = utcnow()
     for a in (await session.scalars(select(Approval).where(Approval.status == "pending", Approval.expires_at < now))).all():
         a.status = "expired"
     await session.commit()
-    q = select(Approval).order_by(Approval.created_at.desc()).limit(100)
+    q = select(Approval)
     if status:
         q = q.where(Approval.status == status)
-    rows = (await session.scalars(q)).all()
+    total = await session.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await session.scalars(q.order_by(Approval.created_at.desc()).limit(limit).offset(offset))).all()
     names = await _names(session, {r.requested_by for r in rows} | {r.decided_by for r in rows})
-    return ok([appr(r, names) for r in rows])
+    return ok([appr(r, names) for r in rows], {"total": total, "limit": limit, "offset": offset})
 
 
 async def _decide(approval_id: str, body: Decision, approve: bool, principal: Principal, session: AsyncSession):
@@ -83,7 +85,11 @@ async def _decide(approval_id: str, body: Decision, approve: bool, principal: Pr
         await session.commit()
         raise Conflict("APPROVAL_EXPIRED", "This request expired. Ask for it again.")
     if a.requested_by == principal.user_id:
+        add_audit(session, "approval.self_decide", "deny", actor_user_id=principal.user_id, actor_role="admin", resource_type="approval", resource_id=str(a.id))
+        await session.commit()
         raise Forbidden("APPROVAL_SELF", "A different admin must decide this request.")
+    if not approve and len((body.note or "").strip()) < 3:
+        raise ValidationError("APPROVAL_REASON_REQUIRED", "Say why you are declining this request.")
     a.status, a.decided_by, a.decided_at, a.note = ("approved" if approve else "rejected"), principal.user_id, utcnow(), body.note
     result = await service.execute(session, a, principal.user) if approve else {}
     add_audit(session, f"approval.{'approve' if approve else 'reject'}", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="approval",
@@ -163,7 +169,8 @@ async def verify(principal: Principal = Depends(admin_only()), session: AsyncSes
 
 @router.get("/audit/export")
 async def export_audit(since: date | None = None, until: date | None = None, action: str | None = Query(None, max_length=60),
-                       principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+                       outcome: str | None = Query(None, pattern="^(allow|deny|error)$"), actor_role: str | None = Query(None, max_length=20),
+                       search: str | None = Query(None, max_length=60, alias="q"), principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
     q = select(AuditLog).order_by(AuditLog.id.desc()).limit(5000)
     if since:
         q = q.where(AuditLog.ts >= datetime.combine(since, datetime.min.time(), tzinfo=service.TZ))
@@ -171,13 +178,19 @@ async def export_audit(since: date | None = None, until: date | None = None, act
         q = q.where(AuditLog.ts < datetime.combine(until + timedelta(days=1), datetime.min.time(), tzinfo=service.TZ))
     if action:
         q = q.where(AuditLog.action == action)
+    if outcome:
+        q = q.where(AuditLog.outcome == outcome)
+    if actor_role:
+        q = q.where(AuditLog.actor_role == actor_role)
+    if search:
+        q = q.where(AuditLog.action.ilike(f"%{search}%") | AuditLog.resource_type.ilike(f"%{search}%") | AuditLog.resource_id.ilike(f"%{search}%"))
     rows = (await session.scalars(q)).all()
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow(["id", "time", "action", "outcome", "actor_role", "resource_type", "request_id", "row_hash"])
     for r in rows:
         w.writerow([r.id, r.ts.isoformat(), r.action, r.outcome, r.actor_role, r.resource_type, r.request_id, r.row_hash or ""])
-    add_audit(session, "audit.export", "allow", actor_user_id=principal.user_id, actor_role="admin", details={"rows": len(rows)})  # exports hold no patient identity
+    add_audit(session, "audit.export", "allow", actor_user_id=principal.user_id, actor_role="admin", details={"rows": len(rows), "filtered": bool(since or until or action or outcome or actor_role or search)})  # exports hold no patient identity
     await session.commit()
     return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": "attachment; filename=audit.csv"})
 
@@ -196,6 +209,9 @@ async def patients(q: str | None = Query(None, max_length=60), limit: int = Quer
         stmt = stmt.where(func.lower(User.identifier).like(f"%{q.strip().lower()}%") | func.lower(func.coalesce(User.name, "")).like(f"%{q.strip().lower()}%"))
     total = await session.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = (await session.execute(stmt.order_by(Patient.created_at.desc()).limit(limit).offset(offset))).all()
+    add_audit(session, "admin.patients_list", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="patient",
+              details={"count": len(rows), "searched": bool(q)})  # the search text can be a name, so only the fact of a search is kept
+    await session.commit()
     ids = [p.id for p, _ in rows]
     active = dict((await session.execute(select(AccessGrant.patient_id, func.count()).where(AccessGrant.patient_id.in_(ids), AccessGrant.revoked_at.is_(None),
                                                                                           AccessGrant.expires_at > now).group_by(AccessGrant.patient_id))).all()) if ids else {}
@@ -252,6 +268,8 @@ async def dashboard(principal: Principal = Depends(admin_only()), session: Async
                     "online": await count(select(func.count()).select_from(Device).where(Device.status == "active", Device.last_seen_at > now - timedelta(minutes=5)))},
         "pending_approvals": await count(select(func.count()).select_from(Approval).where(Approval.status == "pending", Approval.expires_at > now)),
         "break_glass_unreviewed": await count(select(func.count()).select_from(BreakGlass).where(BreakGlass.reviewed_at.is_(None))),
+        "errors_24h": await count(select(func.count()).select_from(AuditLog).where(AuditLog.outcome == "error", AuditLog.ts > now - timedelta(hours=24))),
+        "open_privacy_requests": await count(select(func.count()).select_from(PrivacyRequest).where(PrivacyRequest.status == "open")),
         "access_denials_24h": await count(select(func.count()).select_from(AuditLog).where(AuditLog.outcome == "deny", AuditLog.ts > now - timedelta(hours=24))),
         "active_consents": await count(select(func.count()).select_from(AccessGrant).where(AccessGrant.revoked_at.is_(None), AccessGrant.expires_at > now)),
     })
@@ -376,14 +394,16 @@ class Resolve(BaseModel):
 
 
 @router.get("/privacy-requests")
-async def privacy_requests(status: str | None = Query(None, pattern="^(open|done|declined)$"), principal: Principal = Depends(admin_only()),
+async def privacy_requests(status: str | None = Query(None, pattern="^(open|done|declined)$"), limit: int = Query(50, ge=1, le=100),
+                           offset: int = Query(0, ge=0), principal: Principal = Depends(admin_only()),
                            session: AsyncSession = Depends(get_session)):
-    q = select(PrivacyRequest).order_by(PrivacyRequest.created_at.desc()).limit(100)
+    q = select(PrivacyRequest)
     if status:
         q = q.where(PrivacyRequest.status == status)
-    rows = (await session.scalars(q)).all()
+    total = await session.scalar(select(func.count()).select_from(q.subquery()))
+    rows = (await session.scalars(q.order_by(PrivacyRequest.created_at.desc()).limit(limit).offset(offset))).all()
     return ok([{"id": r.id, "kind": r.kind, "patient_ref": str(r.patient_id)[:8], "patient_id": r.patient_id, "reason": r.reason, "status": r.status, "created_at": r.created_at,
-                "resolved_at": r.resolved_at, "resolution_note": r.resolution_note} for r in rows])
+                "resolved_at": r.resolved_at, "resolution_note": r.resolution_note} for r in rows], {"total": total, "limit": limit, "offset": offset})
 
 
 @router.post("/privacy-requests/{req_id}/resolve")
@@ -394,6 +414,7 @@ async def resolve_privacy(req_id: str, body: Resolve, principal: Principal = Dep
     if r.status != "open":
         raise Conflict("REQUEST_DECIDED", f"This request is already {r.status}.")
     r.status, r.resolved_by, r.resolution_note, r.resolved_at = body.outcome, principal.user_id, body.note.strip(), utcnow()
+    removed = await purge_derived(session, r.patient_id) if body.outcome == "done" else {}  # machine drafts and agent memory go; the clinical chart stays as the record
     add_audit(session, "privacy.request_resolve", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="privacy_request", resource_id=str(r.id), patient_id=r.patient_id, details={"outcome": body.outcome, **({"removed": removed} if body.outcome == "done" else {})})
     await session.commit()
     return ok({"id": r.id, "status": r.status})

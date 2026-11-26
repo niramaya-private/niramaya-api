@@ -23,7 +23,7 @@ doctor = require_role("doctor")
 
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
-    content: str = Field(max_length=1000)
+    content: str = Field(max_length=20000)  # long answers come back as history; they are clipped when used
 
 
 class ChatIn(BaseModel):
@@ -56,7 +56,7 @@ async def chat_turn(body: ChatIn, principal: Principal = Depends(both), session:
     ctx = Ctx(session, principal)
     lang = (body.language or principal.user.preferred_language or "en") if principal.role == "patient" else "en"
     ctx.language = lang
-    hist = [{"role": h.role, "content": h.content} for h in body.history]
+    hist = [{"role": h.role, "content": h.content[:1000]} for h in body.history]
     out = await chat.turn(session, ctx, body.message, lang, hist, body.patient_id if principal.role == "doctor" else None, body.consult_id if principal.role == "doctor" else None)
     conv = await chat.save(session, ctx, body.conversation_id, body.message, out)
     add_audit(session, "agent.chat", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="agent_conversation", resource_id=str(conv.id), ip=principal.ip,

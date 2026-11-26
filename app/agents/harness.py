@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 
 from app.agents import routing, tools_doctor, tools_extra  # noqa: F401  (importing registers the tools)
 from app.agents.chat import DISCLAIMER, TRY_DOCTOR, UNSAFE_WORD, run_tool
-from app.agents.toolkit import REGISTRY, Ctx, Fact, ToolResult, clean
+from app.agents.toolkit import REGISTRY, Ctx, Fact, ToolResult
 from app.core.errors import AppError
 from app.providers import llm
 from app.rag.pipeline import supported
@@ -57,6 +57,7 @@ class Run:
             if exc.code == "AGENT_RATE_LIMIT":
                 raise
             self.calls.append({"tool": name, "ok": False, "code": exc.code})
+            self.notes.append(f"{name.replace('_', ' ')} did not run: {exc.message}")
             step = {"type": "step", "name": name, "detail": f"{_brief(args)} -> failed: {exc.code}", "ok": False}
             self.steps.append({"name": name, "detail": step["detail"]})
             return None, step
@@ -167,7 +168,7 @@ async def _llm_loop(r: Run, q: str, body, history: list[dict]) -> AsyncIterator[
 
 async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
     """The event stream of one doctor turn. Raises AppError only before the first event (the router turns it into an envelope or an error event)."""
-    q = clean(body.message, 500)
+    q = re.sub(r"[\x00-\x1f\x7f]+", " ", body.message).strip()[:500]  # the doctor is the principal: their own words are not sanitised, record text is
     r = Run(ctx)
     r.problem = None
     provider = llm.provider_name()

@@ -78,11 +78,11 @@ async def transcribe(pcm: bytes, language: str | None) -> Transcript:
         return Transcript(text, guess_language(text) if text else None, "fake")
     s = get_settings()
     try:
-        async with httpx.AsyncClient(timeout=45) as c:
-            r = await c.post(f"{SARVAM}/speech-to-text", headers={"api-subscription-key": _key()},
-                             data={"model": s.sarvam_stt_model, "mode": "transcribe",
-                                   "language_code": SARVAM_CODES.get(language or "", "unknown")},
-                             files={"file": ("audio.wav", wav_bytes(pcm), "audio/wav")})
+        from app.providers.speech_http import client
+        r = await client().post(f"{SARVAM}/speech-to-text", headers={"api-subscription-key": _key()},
+                                data={"model": s.sarvam_stt_model, "mode": "transcribe",
+                                      "language_code": SARVAM_CODES.get(language or "", "unknown")},
+                                files={"file": ("audio.wav", wav_bytes(pcm), "audio/wav")})
         r.raise_for_status()
         j = r.json()
         code = (j.get("language_code") or "")[:2] or language
@@ -100,10 +100,10 @@ async def translate(text: str, source: str, target: str) -> tuple[str, bool]:
         return text, False
     s = get_settings()
     try:
-        async with httpx.AsyncClient(timeout=30) as c:
-            r = await c.post(f"{SARVAM}/translate", headers={"api-subscription-key": _key()},
-                             json={"input": text, "source_language_code": SARVAM_CODES.get(source, "auto"),
-                                   "target_language_code": SARVAM_CODES[target], "model": s.sarvam_translate_model})
+        from app.providers.speech_http import client
+        r = await client().post(f"{SARVAM}/translate", headers={"api-subscription-key": _key()},
+                                json={"input": text, "source_language_code": SARVAM_CODES.get(source, "auto"),
+                                      "target_language_code": SARVAM_CODES[target], "model": s.sarvam_translate_model})
         r.raise_for_status()
         out = r.json().get("translated_text")
         return (out, True) if out else (text, False)
@@ -134,12 +134,12 @@ CARTESIA_VOICES = {
 async def _cartesia(text: str, language: str) -> bytes:
     s = get_settings()
     voice = os.environ.get(f"CARTESIA_VOICE_{language.upper()}") or CARTESIA_VOICES.get(language) or CARTESIA_VOICES["en"]
-    async with httpx.AsyncClient(timeout=45) as c:
-        r = await c.post("https://api.cartesia.ai/tts/bytes",
-                         headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
-                         json={"model_id": s.cartesia_model, "transcript": text[:1500], "voice": {"mode": "id", "id": voice},
-                               "language": language if language in CARTESIA_VOICES else "en",
-                               "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": 24000}})
+    from app.providers.speech_http import client
+    r = await client().post("https://api.cartesia.ai/tts/bytes",
+                            headers={"X-API-Key": s.cartesia_api_key, "Cartesia-Version": "2025-04-16"},
+                            json={"model_id": s.cartesia_model, "transcript": text[:1500], "voice": {"mode": "id", "id": voice},
+                                  "language": language if language in CARTESIA_VOICES else "en",
+                                  "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": 24000}})
     r.raise_for_status()
     if len(r.content) < 200:
         raise httpx.HTTPError("empty audio")
@@ -160,10 +160,10 @@ async def synthesize(text: str, language: str) -> tuple[bytes, str]:
         return _beeps(text), "fake"
     s = get_settings()
     try:
-        async with httpx.AsyncClient(timeout=45) as c:
-            r = await c.post(f"{SARVAM}/text-to-speech", headers={"api-subscription-key": _key()},
-                             json={"text": text[:1500], "target_language_code": SARVAM_CODES.get(language, "en-IN"),
-                                   "speaker": s.sarvam_tts_speaker, "model": s.sarvam_tts_model})
+        from app.providers.speech_http import client
+        r = await client().post(f"{SARVAM}/text-to-speech", headers={"api-subscription-key": _key()},
+                                json={"text": text[:1500], "target_language_code": SARVAM_CODES.get(language, "en-IN"),
+                                      "speaker": s.sarvam_tts_speaker, "model": s.sarvam_tts_model})
         r.raise_for_status()
         return base64.b64decode(r.json()["audios"][0]), "sarvam"
     except (httpx.HTTPError, ValueError, KeyError, IndexError) as exc:

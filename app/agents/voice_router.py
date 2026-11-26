@@ -1,7 +1,10 @@
 """Voice for the doctor assistant: POST /api/agent/transcribe (audio in, text out) and POST /api/agent/speak (text in, audio out).
 Doctor only. Neither endpoint logs or audits the text itself, only sizes, language and engine."""
+import io
 import logging
 import re
+import time
+import wave
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
@@ -23,7 +26,8 @@ doctor = require_role("doctor")
 MAX_AUDIO = 3 * 1024 * 1024
 MAX_SECONDS = 30  # the speech provider's limit for one short request
 MAX_SPEAK = 1500
-VOICE_LIMIT = 20  # per minute per doctor, for each of the two endpoints
+VOICE_LIMIT = 20  # per minute per doctor for transcribe
+SPEAK_LIMIT = 90  # per minute for speak: one answer is read in several short sentences, one call each
 SIMULATED_TEXT = "[simulated transcript: no speech key is set] Voice input works, but no speech provider is configured."
 
 
@@ -33,6 +37,24 @@ def _lang(value: str | None) -> str | None:
     if value not in LANGUAGES:
         raise AppError("VALIDATION_ERROR", f"lang must be auto or one of {', '.join(LANGUAGES)}.", status=422)
     return value
+
+
+def timing_header(stages: dict[str, float]) -> str:
+    """The Server-Timing header, for example `convert;dur=54, stt;dur=480`. The browser's devtools show it per request."""
+    return ", ".join(f"{k};dur={v}" for k, v in stages.items())
+
+
+def wav16k_pcm(body: bytes) -> bytes | None:
+    """The PCM inside a 16 kHz mono 16 bit WAV, or None for anything else. The web app sends this, so no ffmpeg is needed."""
+    if body[:4] != b"RIFF":
+        return None
+    try:
+        with wave.open(io.BytesIO(body)) as w:
+            if w.getnchannels() == 1 and w.getsampwidth() == 2 and w.getframerate() == 16000:
+                return w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        pass
+    return None
 
 
 async def _read_body(request: Request) -> bytes:
@@ -49,24 +71,34 @@ async def _read_body(request: Request) -> bytes:
 
 
 @router.post("/transcribe")
-async def transcribe(request: Request, lang: str | None = Query(default=None, description="auto or one of the supported language codes"),
+async def transcribe(request: Request, response: Response, lang: str | None = Query(default=None, description="auto or one of the supported language codes"),
                      principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     """Body: the raw audio (webm, ogg, wav, mp3 or mp4, up to 3 MB). Returns {text, language, engine, simulated}."""
     code = _lang(lang)
     rate(principal.user_id, "transcribe", VOICE_LIMIT)
+    t0 = time.perf_counter()
     body = await _read_body(request)
+    t_read = time.perf_counter()
     if not body or live_audio.sniff(body) is None:
         raise AppError("AUDIO_INVALID", "Send a webm, ogg or wav recording as the request body.", {"accepted": ["audio/webm", "audio/ogg", "audio/wav"]})
-    try:
-        pcm = await live_audio.to_pcm(body)
-    except speech.SpeechError:
-        raise AppError("STT_UNAVAILABLE", "Audio conversion is unavailable. Type your question instead.", status=503)
+    pcm = wav16k_pcm(body)  # a 16 kHz WAV from the web app needs no conversion
+    fast = pcm is not None
+    if pcm is None:
+        try:
+            pcm = await live_audio.to_pcm(body)
+        except speech.SpeechError:
+            raise AppError("STT_UNAVAILABLE", "Audio conversion is unavailable. Type your question instead.", status=503)
+    t_conv = time.perf_counter()
     if len(pcm) > 16000 * 2 * MAX_SECONDS:
         raise AppError("AUDIO_INVALID", f"Keep the recording under {MAX_SECONDS} seconds.", status=413)
     try:
         t = await speech.transcribe(pcm, code)
     except speech.SpeechError:
         raise AppError("STT_UNAVAILABLE", "Speech recognition is unavailable. Type your question instead.", status=503)
+    t_stt = time.perf_counter()
+    stages = {"read": round((t_read - t0) * 1000), "convert": round((t_conv - t_read) * 1000), "stt": round((t_stt - t_conv) * 1000)}
+    response.headers["Server-Timing"] = timing_header(stages)
+    log.info("voice.transcribe %s", {**stages, "bytes": len(body), "wav_fast": fast, "seconds": round(len(pcm) / 32000, 1), "engine": t.engine})
     simulated = t.engine == "fake"
     text, language = t.text, t.language
     if not text and simulated:
@@ -105,9 +137,10 @@ class SpeakIn(BaseModel):
 async def speak(body: SpeakIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     """Reads the text aloud. The text is sent to the speech provider (Cartesia or Sarvam) when a key is set, so the web page keeps this off by default.
     Returns the audio bytes (audio/wav). X-Simulated: 1 means the offline stand-in tone voice was used."""
-    rate(principal.user_id, "speak", VOICE_LIMIT)
+    rate(principal.user_id, "speak", SPEAK_LIMIT)
     text = body.text[:MAX_SPEAK]
     language = body.language if body.language in LANGUAGES else speech.guess_language(text)
+    t0 = time.perf_counter()
     try:
         wav, engine = await speech.synthesize(text, language)
     except speech.SpeechError:
@@ -115,5 +148,9 @@ async def speak(body: SpeakIn, principal: Principal = Depends(doctor), session: 
     add_audit(session, "agent.speak", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="agent_voice", ip=principal.ip,
               details={"chars": len(text), "clipped": len(body.text) > MAX_SPEAK, "language": language, "engine": engine, "simulated": engine == "fake"})  # never the text
     await session.commit()
-    headers = {"Cache-Control": "no-store", "X-Engine": engine, "X-Language": language, "X-Simulated": "1" if engine == "fake" else "0"}
+    headers = {"Cache-Control": "no-store", "Server-Timing": timing_header({"tts": round((time.perf_counter() - t0) * 1000)}), "X-Engine": engine, "X-Language": language, "X-Simulated": "1" if engine == "fake" else "0"}
     return Response(content=wav, media_type="audio/wav", headers=headers)
+
+
+from app.agents.voice_fast_router import router as _fast  # noqa: E402  (needs SpeakIn and the helpers above)
+router.include_router(_fast)

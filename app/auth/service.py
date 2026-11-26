@@ -83,6 +83,10 @@ async def request_otp(session: AsyncSession, raw_identifier: str, ip: str | None
 
 async def verify_otp(session: AsyncSession, raw_identifier: str, code: str, ip: str | None) -> dict:
     user = await check_otp(session, raw_identifier, code, ip)
+    if user.role == "admin":  # an admin session needs the authenticator step: the admin console is the only way in, so this route never issues an admin token
+        add_audit(session, "auth.login", "deny", actor_user_id=user.id, actor_role=user.role, ip=ip, details={"reason": "admin_requires_authenticator"})
+        await session.commit()
+        raise Forbidden("ADMIN_REQUIRES_AUTHENTICATOR", "Admin accounts sign in on the admin console with an authenticator code.")
     tokens = await _issue(session, user, uuid.uuid4())
     add_audit(session, "auth.login", "allow", actor_user_id=user.id, actor_role=user.role, ip=ip)
     await session.commit()

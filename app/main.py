@@ -85,9 +85,12 @@ async def lifespan(app: FastAPI):
     task = asyncio.create_task(_purge_loop())
     catalog = asyncio.create_task(_load_catalog())
     sealer = asyncio.create_task(seal_loop())
+    from app.consults.sweeper import close_stale, sweep_loop
+    sweeper = asyncio.create_task(sweep_loop())
     yield
     task.cancel()
     sealer.cancel()
+    sweeper.cancel()
     catalog.cancel()
     await graph.close()
     await engine.dispose()

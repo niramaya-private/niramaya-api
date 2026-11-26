@@ -235,16 +235,18 @@ async def active_consults(s, docs, pats):
             (10, 31, "hi", [("patient", "डॉक्टर साहब, पिछले हफ्ते से सिर में दर्द और चक्कर आ रहे हैं।"), ("doctor", "Did you check your blood pressure at home?"),
                             ("patient", "हाँ, कल 150 बटा 95 था।"), ("doctor", "Let us continue telmisartan and check again in a week.")],
              {"complaints": ["headache", "dizziness"], "diagnosis": ["Hypertension, review"], "tests": [], "advice": ["Keep a home BP log"], "follow_up_days": 7, "medicines": []})]
-    for pi, mins, lang, lines, draft in spec:
+    for n, (pi, mins, lang, lines, draft) in enumerate(spec):
         started = now - timedelta(minutes=mins)
-        c = Consult(patient_id=pats[pi].id, doctor_user_id=om.id, source="browser", language=lang, status="active", started_at=started, next_seq=len(lines) + 1)
+        live = n == 0  # a doctor sees one patient at a time: one consult is in progress, the other was just finished
+        c = Consult(patient_id=pats[pi].id, doctor_user_id=om.id, source="browser", language=lang, status="active" if live else "ended", started_at=started,
+                    ended_at=None if live else now - timedelta(minutes=8), next_seq=len(lines) + 1)
         s.add(c)
         await s.flush()
         for i, (sp, tx) in enumerate(lines, 1):
             s.add(TranscriptSegment(consult_id=c.id, seq=i, speaker=sp, text=tx, lang="hi" if any("ऀ" <= ch <= "ॿ" for ch in tx) else "en", source="audio", engine="sarvam", created_at=started + timedelta(minutes=i * 2 - 1)))
         s.add(ConsultDraft(consult_id=c.id, status="draft", edited=False, data={**draft, "engine": "rules"}, updated_at=now - timedelta(minutes=1)))
         aud(s, "consult.start", ts=started, actor_user_id=om.id, actor_role="doctor", resource_type="consult", resource_id=str(c.id), patient_id=pats[pi].id)
-        N["active consults"] += 1
+        N["active consults" if live else "just finished consults"] += 1
 
 
 async def clinical(s, docs, pats, pus):

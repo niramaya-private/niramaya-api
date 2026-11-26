@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     openrouter_api_key: str = ""
     openrouter_model: str = "google/gemini-2.5-flash"
 
+    consult_stale_hours: int = 8  # a consult left open this long is closed automatically (0 turns it off)
     access_ttl_min: int = 15
     refresh_ttl_days: int = 30
     otp_ttl_s: int = 300

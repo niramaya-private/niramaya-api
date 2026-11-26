@@ -11,7 +11,7 @@ from app.clinical.vitals import flag
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.db import get_session, utcnow
-from app.models import AccessGrant, Consult, DoseEvent, Medication, Patient, PatientFlag, User, Vital
+from app.models import AccessGrant, Consult, Device, DoseEvent, Medication, Patient, PatientFlag, User, Vital
 from app.patients.access import authorize
 
 router = APIRouter(prefix="/api", tags=["roster"])
@@ -101,3 +101,15 @@ async def monitoring(patient_id: str, principal: Principal = Depends(doctor), se
     last = max((v.measured_at for v in rows), default=None)
     await session.commit()
     return ok({"patient_id": p.id, "days": WINDOW, "last_synced_at": last, "series": series}, {"note": "Readings from the patient's devices and logs. Flags are range markers, not a diagnosis."})
+
+
+ONLINE_FOR = timedelta(minutes=5)
+
+
+@router.get("/doctor/devices")
+async def my_devices(principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """The desk devices paired to this doctor and whether each was heard from in the last 5 minutes. Not patient data, so no consent check."""
+    now = utcnow()
+    rows = (await session.scalars(select(Device).where(Device.doctor_user_id == principal.user_id, Device.status == "active").order_by(Device.created_at))).all()
+    items = [{"id": d.id, "name": d.name, "last_seen_at": d.last_seen_at, "online": bool(d.last_seen_at and d.last_seen_at > now - ONLINE_FOR)} for d in rows]
+    return ok({"devices": items, "paired": len(items), "connected": any(i["online"] for i in items)})

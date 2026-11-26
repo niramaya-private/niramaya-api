@@ -99,5 +99,5 @@ app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
-          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, roster_router, messages_router)
+          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, roster_router, messages_router):
     app.include_router(r)

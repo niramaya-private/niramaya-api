@@ -10,7 +10,8 @@ from app.audit.service import add_audit
 from app.core.deps import Principal
 from app.core.errors import Conflict, NotFound, ValidationError
 from app.db import utcnow
-from app.models import AgentAction, Patient, Prescription, PrescriptionItem, User
+from app.messages import service as messages
+from app.models import AgentAction, Patient, PatientMessage, Prescription, PrescriptionItem, User
 from app.patients.access import authorize
 from app.prescriptions import service as rx_service
 
@@ -38,6 +39,14 @@ async def confirm(session: AsyncSession, principal: Principal, action_id: str) -
         raise Conflict("ACTION_EXPIRED", "This card expired. Ask again.")
     p = await authorize(session, principal, str(a.patient_id), "write", "agent_confirm")  # access may have ended since the card was shown
     pl = a.payload
+    if a.kind == "patient_message":
+        m = messages.new(p.id, principal.user_id, pl["title"], pl["body"], pl["kind"], agent_assisted=True)
+        session.add(m)
+        await session.flush()
+        messages.send(session, m, principal, "agent.message_send")
+        a.status, a.undo_until, a.result = "confirmed", utcnow() + timedelta(seconds=UNDO_SECONDS), {"message_id": str(m.id)}
+        await session.commit()
+        return {**card_of(a), "applied": True, "message_id": m.id, "undo_until": a.undo_until, "message": f"Put in the patient's inbox. You can undo for {UNDO_SECONDS} seconds if they have not opened it."}
     rx = await session.scalar(select(Prescription).where(Prescription.patient_id == p.id, Prescription.doctor_user_id == principal.user_id, Prescription.status == "draft").order_by(Prescription.created_at.desc()).limit(1))
     created_rx = rx is None
     if rx is None:
@@ -73,6 +82,17 @@ async def undo(session: AsyncSession, principal: Principal, action_id: str) -> d
         raise Conflict("UNDO_WINDOW_CLOSED", f"The {UNDO_SECONDS} second undo window has passed. Edit the prescription by hand.")
     await authorize(session, principal, str(a.patient_id), "write", "agent_undo")
     r = a.result or {}
+    if a.kind == "patient_message":
+        m = await session.get(PatientMessage, uuid.UUID(r["message_id"]))
+        if m is not None and m.status == "read":
+            raise Conflict("MESSAGE_ALREADY_READ", "The patient has already opened this message, so it cannot be undone.")
+        if m is not None:
+            await session.delete(m)
+        a.status = "undone"
+        add_audit(session, "agent.undo", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="patient_message", resource_id=r["message_id"], patient_id=a.patient_id,
+                  ip=principal.ip, details={"agent_assisted": True, "action_id": str(a.id)})
+        await session.commit()
+        return {**card_of(a), "applied": False, "message": "Undone."}
     rx = await session.get(Prescription, uuid.UUID(r["prescription_id"]))
     item = await session.get(PrescriptionItem, uuid.UUID(r["item_id"]))
     if rx is None or rx.status != "draft":

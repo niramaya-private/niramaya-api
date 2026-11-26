@@ -9,12 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.config import LANGUAGES
-from app.consults import service
+from app.consults import live_audio, service, wrapup
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound
 from app.db import get_session, utcnow
-from app.models import Consult, ConsultDraft, Patient, TranscriptSegment, User
+from app.messages import service as messages_service
+from app.models import CaseMemory, Consult, ConsultDraft, Patient, PatientMessage, TranscriptSegment, User
 from app.patients.access import authorize
 
 router = APIRouter(prefix="/api/consults", tags=["consults"])
@@ -137,6 +138,12 @@ async def audio(consult_id: str, request: Request, bg: BackgroundTasks, seq: int
     c, _ = await _mine(session, principal, consult_id, "record")
     service.require_active(c)
     body = await request.body()
+    if rate is None and fmt is None:  # a browser clip (webm, ogg or wav): converted with ffmpeg and transcribed on its own
+        live_audio.validate(body)
+        fresh = live_audio.register(c.id, seq)
+        if fresh:
+            bg.add_task(live_audio.process, c.id, seq, body)
+        return ok({"duplicate": not fresh, "waiting": 0, "queued": fresh, "format": live_audio.sniff(body)})
     service.validate_chunk(rate, fmt, body)
     dup, waiting = await service.ingest_chunk(session, c, seq, body)
     if waiting >= service.WINDOW:
@@ -145,10 +152,23 @@ async def audio(consult_id: str, request: Request, bg: BackgroundTasks, seq: int
 
 
 @router.post("/{consult_id}/end")
-async def end(consult_id: str, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+async def end(consult_id: str, bg: BackgroundTasks, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     c, _ = await _mine(session, principal, consult_id, "write")
     await service.end(session, c)
+    bg.add_task(wrapup.run, c.id)
     return ok(consult_dict(c))
+
+
+@router.get("/{consult_id}/wrapup")
+async def get_wrapup(consult_id: str, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """What the background wrap-up produced: the de-identified case memory and a draft message the doctor can edit and send."""
+    c, _ = await _mine(session, principal, consult_id, "read")
+    case = await session.scalar(select(CaseMemory).where(CaseMemory.consult_id == c.id, CaseMemory.doctor_user_id == principal.user_id))
+    m = await session.scalar(select(PatientMessage).where(PatientMessage.consult_id == c.id, PatientMessage.agent_assisted.is_(True), PatientMessage.doctor_user_id == principal.user_id))
+    await session.commit()
+    return ok({"case_memory_saved": case is not None, "case_memory_id": case.id if case else None, "summary": case.summary if case else None,
+               "draft_message": messages_service.as_dict(m) if m else None, "status": "ended" if c.status == "ended" else "active"},
+              {"note": "The case memory is de-identified and only you can recall it. The message is a draft until you send it. Machine output is a draft."})
 
 
 @router.patch("/{consult_id}/draft")

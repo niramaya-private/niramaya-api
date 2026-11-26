@@ -17,7 +17,7 @@ from app.careplan import service as careplan
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.config import LANGUAGES, get_settings
-from app.consults import service as consult_service
+from app.consults import service as consult_service, wrapup
 from app.consults.router import MedDraft
 from app.core.deps import Principal, current_principal, require_role
 from app.core.envelope import ok
@@ -181,6 +181,7 @@ async def sign(rx_id: str, body: SignIn, bg: BackgroundTasks, principal: Princip
     await session.commit()
     bg.add_task(graph_sync.sync_patient, patient.id)
     bg.add_task(visit_agent.create_for, rx.id)
+    bg.add_task(wrapup.run, rx.consult_id)
     await hub.publish(principal.user_id, "prescription_signed", {"prescription_id": str(rx.id), "number": rx.number,
                                                                 "patient_id": str(patient.id)})
     rx, items = await service.load(session, rx.id)

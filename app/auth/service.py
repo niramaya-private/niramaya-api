@@ -17,6 +17,7 @@ from app.config import get_settings
 from app.core.errors import AppError, DependencyUnavailable, Forbidden, RateLimited, Unauthorized
 from app.db import utcnow
 from app.models import OtpCode, Patient, RefreshToken, User
+from app.providers import email
 
 log = logging.getLogger("niramaya.auth")
 
@@ -52,20 +53,32 @@ async def request_otp(session: AsyncSession, raw_identifier: str, ip: str | None
     if (recent or 0) >= s.otp_max_per_hour:
         raise RateLimited("OTP_HOURLY_LIMIT", "Too many codes requested. Try again in an hour.", 3600)
 
-    if not s.otp_return_code:
-        # No SMS or email channel is wired yet. Fail clearly instead of pretending a code was sent.
+    emailing = kind == "email" and email.configured()
+    if not s.otp_return_code and not emailing:
+        # No channel is wired for this identifier. Fail clearly instead of pretending a code was sent.
         raise DependencyUnavailable("OTP_DELIVERY_NOT_CONFIGURED",
                                     "Code delivery is not configured on this server.")
 
+    if emailing:
+        email.check_recipient(ident)  # the testing guard answers before any code exists
     await session.execute(update(OtpCode).where(OtpCode.identifier == ident, OtpCode.consumed.is_(False))
                           .values(consumed=True))
     code = f"{secrets.randbelow(10**6):06d}"
     session.add(OtpCode(identifier=ident, code_hash=_hash_code(ident, code),
                         expires_at=now + timedelta(seconds=s.otp_ttl_s)))
-    add_audit(session, "auth.otp_request", "allow", ip=ip, details={"identifier": mask(ident), "kind": kind})
+    add_audit(session, "auth.otp_request", "allow", ip=ip, details={"identifier": mask(ident), "kind": kind, "emailed": emailing})
+    if emailing:
+        try:
+            await email.send_otp(ident, code, s.otp_ttl_s // 60)
+        except Exception:
+            await session.rollback()  # no code survives that was never delivered
+            raise
     await session.commit()
     log.info("otp issued for %s", mask(ident))
-    return {"sent": True, "expires_in": s.otp_ttl_s, "resend_after": s.otp_resend_s, "dev_code": code}
+    out = {"sent": True, "expires_in": s.otp_ttl_s, "resend_after": s.otp_resend_s}
+    if s.otp_return_code:
+        out["dev_code"] = code
+    return out
 
 
 async def verify_otp(session: AsyncSession, raw_identifier: str, code: str, ip: str | None) -> dict:

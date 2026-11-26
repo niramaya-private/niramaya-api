@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     cartesia_api_key: str = ""
     cartesia_model: str = "sonic-3"
     openfda_api_key: str = ""
+    resend_api_key: str = ""
+    mail_from: str = "Niramaya <niramaya@omrajpal.in>"
+    mail_only_to: str = "orajpal_be23@thapar.edu"  # testing guard: only this inbox (and its plus addresses) gets mail. Empty opens it up.
     sarvam_stt_model: str = "saaras:v3"
     sarvam_translate_model: str = "mayura:v1"
     sarvam_tts_model: str = "bulbul:v3"
@@ -50,7 +53,8 @@ class Settings(BaseSettings):
         if not self.field_key:
             self.field_key = DEV_FIELD_KEY if self.env == "dev" else ""
         if self.otp_return_code is None:
-            self.otp_return_code = self.env == "dev"
+            # In dev the code comes back in the response only when no email provider is set up.
+            self.otp_return_code = self.env == "dev" and not self.resend_api_key
         if self.env != "dev":
             if self.jwt_secret == DEV_SECRET or len(self.jwt_secret) < 32:
                 raise ValueError("JWT_SECRET must be set to a random value of 32+ characters outside dev")

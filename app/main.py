@@ -72,6 +72,10 @@ async def lifespan(app: FastAPI):
     s = get_settings()
     log.info("starting in env=%s otp_return_code=%s", s.env, s.otp_return_code)
     await init_db()
+    from app.bootstrap import ensure_team
+    from app.db import SessionLocal
+    async with SessionLocal() as _s:
+        await ensure_team(_s)
     await storage.ensure_bucket()
     task = asyncio.create_task(_purge_loop())
     catalog = asyncio.create_task(_load_catalog())

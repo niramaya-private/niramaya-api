@@ -133,7 +133,7 @@ async def add_line(consult_id: str, body: SegmentIn, bg: BackgroundTasks, princi
 
 @router.post("/{consult_id}/audio", status_code=202)
 async def audio(consult_id: str, request: Request, bg: BackgroundTasks, seq: int = Query(..., ge=0, le=1_000_000),
-                rate: int | None = Query(None), fmt: str | None = Query(None),
+                rate: int | None = Query(None), fmt: str | None = Query(None), lang: str | None = Query(None, max_length=8),
                 principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     c, _ = await _mine(session, principal, consult_id, "record")
     service.require_active(c)
@@ -142,7 +142,7 @@ async def audio(consult_id: str, request: Request, bg: BackgroundTasks, seq: int
         live_audio.validate(body)
         fresh = live_audio.register(c.id, seq)
         if fresh:
-            bg.add_task(live_audio.process, c.id, seq, body)
+            bg.add_task(live_audio.process, c.id, seq, body, lang if lang in LANGUAGES else None)
         return ok({"duplicate": not fresh, "waiting": 0, "queued": fresh, "format": live_audio.sniff(body)})
     service.validate_chunk(rate, fmt, body)
     dup, waiting = await service.ingest_chunk(session, c, seq, body)

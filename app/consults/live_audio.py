@@ -59,7 +59,7 @@ async def to_pcm(body: bytes) -> bytes:
     return out
 
 
-async def process(consult_id: uuid.UUID, seq: int, body: bytes) -> None:
+async def process(consult_id: uuid.UUID, seq: int, body: bytes, lang: str | None = None) -> None:
     """Background job. Never raises. Waits for earlier clips so lines stay in order."""
     from app.consults import service
     try:
@@ -79,7 +79,7 @@ async def process(consult_id: uuid.UUID, seq: int, body: bytes) -> None:
                 return
             simulated = False
             try:
-                t = await speech.transcribe(pcm, c.language)
+                t = await speech.transcribe(pcm, lang or c.language)
                 text, lang, engine = t.text, t.language, t.engine
             except speech.SpeechError:
                 await hub.publish(c.doctor_user_id, "scribe_error", {"consult_id": str(c.id), "code": "STT_UNAVAILABLE", "seq": seq})

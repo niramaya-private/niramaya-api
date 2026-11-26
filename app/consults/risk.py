@@ -82,7 +82,7 @@ async def medicine_flags(session: AsyncSession, patient: Patient, data: dict) ->
     meds = [m for m in data.get("medicines") or [] if m.get("name")]
     if not meds:
         return [], {"alerts": [], "coverage": []}
-    res = await engine.check(session, patient.id, [engine.Item(m["name"], m.get("generic"), m.get("dose_text"), m.get("times") or [], m.get("action", "start")) for m in meds])
+    res = await engine.check(session, patient.id, [engine.Item(m["name"], m.get("generic"), m.get("dose_text"), m.get("times") or [], m.get("action", "start"), bool(m.get("prn"))) for m in meds])
     acks = data.get("acks") or {}
     out = []
     for a in res["alerts"]:

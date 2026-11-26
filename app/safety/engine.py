@@ -23,6 +23,7 @@ class Item:
     dose_text: str | None
     times: list[str]
     action: str = "start"
+    prn: bool = False   # as needed: no fixed times, so "how often" is answered
 
 
 @dataclass
@@ -104,8 +105,9 @@ async def check(session: AsyncSession, patient_id, items: list[Item]) -> dict:
                 coverage.append({"drug": it.name, "level": "none", "via": None, "ingredients": []})
         else:
             coverage.append({"drug": it.name, "level": "full", "via": "catalog", "ingredients": [d.generic]})
-        if not it.dose_text or not it.times:
-            alerts.append(_alert("INCOMPLETE", "warning", it.name, "Dose and how often are needed before signing.", ack=False, block=True))
+        gaps = [w for w, ok in (("dose", bool((it.dose_text or "").strip())), ("how often", bool(it.times) or it.prn)) if not ok]
+        if gaps:
+            alerts.append(_alert("INCOMPLETE", "warning", it.name, f"{it.name}: {' and '.join(gaps)} {'is' if len(gaps) == 1 else 'are'} missing.", ack=False, block=True))
     for it, d in proposed:
         if d is None:
             continue

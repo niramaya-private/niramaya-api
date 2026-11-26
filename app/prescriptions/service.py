@@ -34,12 +34,12 @@ def as_dict(rx: Prescription, items: list[PrescriptionItem]) -> dict:
             "diagnosis": rx.diagnosis, "advice": rx.advice, "tests": rx.tests or [], "follow_up_days": rx.follow_up_days, "language": rx.language,
             "signed_at": rx.signed_at, "voided_at": rx.voided_at, "void_reason": rx.void_reason, "created_at": rx.created_at,
             "items": [{"id": i.id, "name": i.name, "generic": i.generic, "dose_text": i.dose_text, "times": i.times,
-                       "duration_days": i.duration_days, "food": i.food, "action": i.action, "instructions": i.instructions}
+                       "duration_days": i.duration_days, "food": i.food, "action": i.action, "instructions": i.instructions, "prn": bool(i.prn)}
                       for i in items]}
 
 
 def to_items(rows: list[dict]) -> list[engine.Item]:
-    return [engine.Item(r["name"], r.get("generic"), r.get("dose_text"), r.get("times") or [], r.get("action", "start")) for r in rows]
+    return [engine.Item(r["name"], r.get("generic"), r.get("dose_text"), r.get("times") or [], r.get("action", "start"), bool(r.get("prn"))) for r in rows]
 
 
 def fill_items(session: AsyncSession, rx: Prescription, rows: list[dict]) -> None:
@@ -48,7 +48,7 @@ def fill_items(session: AsyncSession, rx: Prescription, rows: list[dict]) -> Non
         session.add(PrescriptionItem(prescription_id=rx.id, position=pos, name=r["name"].strip(), generic=d.generic if d else None,
                                      dose_text=r.get("dose_text"), times=sorted(r.get("times") or []),
                                      duration_days=r.get("duration_days"), food=r.get("food"), action=r.get("action", "start"),
-                                     instructions=r.get("instructions")))
+                                     instructions=r.get("instructions"), prn=bool(r.get("prn"))))
 
 
 async def replace_items(session: AsyncSession, rx: Prescription, items: list[PrescriptionItem], rows: list[dict]) -> None:
@@ -60,7 +60,7 @@ async def replace_items(session: AsyncSession, rx: Prescription, items: list[Pre
 
 
 async def check(session: AsyncSession, rx: Prescription, items: list[PrescriptionItem]) -> dict:
-    return await engine.check(session, rx.patient_id, [engine.Item(i.name, i.generic, i.dose_text, i.times or [], i.action) for i in items])
+    return await engine.check(session, rx.patient_id, [engine.Item(i.name, i.generic, i.dose_text, i.times or [], i.action, bool(i.prn)) for i in items])
 
 
 async def make_pdf(session: AsyncSession, rx: Prescription, items: list[PrescriptionItem], lang: str) -> bytes:
@@ -129,7 +129,8 @@ async def apply_to_medicines(session: AsyncSession, rx: Prescription, items: lis
 
 def _instructions(m: dict) -> str | None:
     """The doctor's words, and the route when it is not the usual tablet by mouth."""
-    parts = [f"Route: {m['route']}." if m.get("route") else None, (m.get("instructions") or "").strip() or None]
+    parts = ["Take as needed." if m.get("prn") else None, "Ongoing." if m.get("ongoing") else None, f"Route: {m['route']}." if m.get("route") else None,
+             (m.get("instructions") or "").strip() or None]
     return " ".join(x for x in parts if x)[:300] or None
 
 

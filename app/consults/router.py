@@ -64,6 +64,8 @@ class MedDraft(BaseModel):
     route: str | None = Field(default=None, max_length=30)
     instructions: str | None = Field(default=None, max_length=300)
     source_seqs: list[int] = Field(default=[], max_length=40)
+    prn: bool = False        # frequency "as needed"
+    ongoing: bool = False    # duration "ongoing"
 
 
 class ProcDraft(BaseModel):
@@ -86,6 +88,7 @@ class ReasonIn(BaseModel):
 
 
 class DraftIn(BaseModel):
+    touched: list[str] | None = Field(default=None, max_length=300, description="items the editor changed since its last sync (section:key); only these are taken from the body")
     complaints: list[str] = Field(default=[], max_length=30)
     history: list[str] = Field(default=[], max_length=30)
     examination: list[str] = Field(default=[], max_length=30)
@@ -210,7 +213,7 @@ async def edit_draft(consult_id: str, body: DraftIn, principal: Principal = Depe
         session.add(d)
     if d.status == "confirmed":
         raise Conflict("DRAFT_CONFIRMED", "This draft is confirmed and can no longer be edited.")
-    d.data = draftmerge.after_edit(d.data, body.model_dump(mode="json"))
+    d.data = draftmerge.after_edit(d.data, body.model_dump(mode="json", exclude={"touched"}), body.touched)
     d.edited, d.version, d.updated_at = True, d.version + 1, utcnow()
     await session.commit()
     return ok(draft_dict(d))

@@ -38,6 +38,7 @@ MIGRATIONS = [
     "ALTER TABLE patients ALTER COLUMN sex TYPE VARCHAR(16)",
     "ALTER TABLE transcript_segments ADD COLUMN IF NOT EXISTS speaker_by VARCHAR(8) NOT NULL DEFAULT 'typed'",
     "ALTER TABLE patient_messages ADD COLUMN IF NOT EXISTS prescription_id UUID",
+    "ALTER TABLE prescription_items ADD COLUMN IF NOT EXISTS prn BOOLEAN NOT NULL DEFAULT FALSE",
     "ALTER TABLE transcript_segments ADD COLUMN IF NOT EXISTS text_en TEXT",
     "ALTER TABLE transcript_segments ADD COLUMN IF NOT EXISTS voice JSON",
     "CREATE SEQUENCE IF NOT EXISTS prescription_number_seq",

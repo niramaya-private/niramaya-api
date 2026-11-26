@@ -9,6 +9,7 @@ from app.agents import visit as visit_agent
 from app.audit.service import add_audit
 from app.careplan import service as careplan
 from app.consults import risk, service, wrapup
+from app.consults.draftmerge import review
 from app.core.deps import Principal
 from app.core.errors import AppError, Conflict
 from app.db import utcnow
@@ -49,6 +50,14 @@ async def _result(session: AsyncSession, c: Consult, d: ConsultDraft, rx: Prescr
 async def _gate(session: AsyncSession, c: Consult, patient: Patient, user: User, d: ConsultDraft, reasons: dict[str, str]) -> None:
     """Apply the reasons just given, check every procedure the conversation named, and hold the send while a flag still needs a reason
     (a Stop with no reason, or an override waiting for the second review)."""
+    gaps = []
+    for i, m in enumerate(d.data.get("medicines") or []):  # one rule for the screen and the send: draftmerge.review
+        miss = [w for w in review(m) if w != "unknown drug"]
+        if miss:
+            gaps.append({"drug": m.get("name") or "?", "index": i, "missing": miss,
+                         "message": f"{(m.get('name') or 'Medicine').capitalize()}: {' and '.join('how often' if w == 'frequency' else w for w in miss)} {'is' if len(miss) == 1 else 'are'} missing."})
+    if gaps:
+        raise AppError("PRESCRIPTION_INCOMPLETE", "; ".join(g["message"] for g in gaps), gaps, status=422)
     for key, reason in (reasons or {}).items():
         await risk.override(session, c, patient, user, key, reason)
     for p in d.data.get("procedures") or []:

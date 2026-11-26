@@ -337,6 +337,7 @@ class PrescriptionItem(Base):
     food: Mapped[str | None] = mapped_column(String(14), nullable=True)
     action: Mapped[str] = mapped_column(String(5), default="start")  # start | stop
     instructions: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    prn: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # taken as needed: no fixed times
 
 
 class PrescriptionShare(Base):

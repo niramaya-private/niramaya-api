@@ -54,7 +54,7 @@ FOOD = [(re.compile(r"after (?:food|meals?)", re.I), "after_food"), (re.compile(
         (re.compile(r"(?:with|during) (?:food|meals?)", re.I), "with_food"), (re.compile(r"empty stomach", re.I), "empty_stomach")]
 
 
-ORDER = re.compile(r"\b(prescrib\w*|give|giving|start|starting|put you on|continue|stop|discontinue|add|advise|recommend|tablets?|capsules?|syrup|injection|ointment|cream|lijiye|le lijiye)\b|लीजिए|दवा", re.I)
+ORDER = re.compile(r"\b(prescrib\w*|prescription|writ(?:e|ing) (?:you|down)|give|giving|start|starting|put you on|continue|stop|discontinue|add|advise|recommend|tablets?|capsules?|syrup|injection|ointment|cream|lijiye|le lijiye)\b|लीजिए|दवा", re.I)
 TAKES = re.compile(r"\b(i take|i am taking|i'm taking|i was taking|i have been taking|i took|do you take|are you taking|have you taken|she takes|he takes)\b", re.I)
 
 

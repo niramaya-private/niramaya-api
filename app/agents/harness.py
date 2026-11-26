@@ -14,7 +14,7 @@ from app.agents import routing, tools_doctor, tools_extra  # noqa: F401  (import
 from app.agents.chat import DISCLAIMER, TRY_DOCTOR, UNSAFE_WORD, run_tool
 from app.agents.toolkit import REGISTRY, Ctx, Fact, ToolResult
 from app.core.errors import AppError
-from app.providers import llm
+from app.providers import llm, speech
 from app.rag.pipeline import supported
 
 log = logging.getLogger("niramaya.harness")
@@ -166,6 +166,32 @@ async def _llm_loop(r: Run, q: str, body, history: list[dict]) -> AsyncIterator[
     yield text
 
 
+PROTECT = re.compile(r"\[\d+\]|\b[A-Z]{2,}[A-Za-z]*\b|\b\d[\d./-]*\s?(?:mg|mcg|g|ml|IU|units?|%)\B|\b\d[\d./-]*\b")
+
+
+async def _translate_safe(text: str, lang: str) -> tuple[str, bool]:
+    """Translate sentence by sentence. Abbreviations (INR), doses, numbers and citation marks are swapped for placeholders first, because the translator turns INR into rupees. A chunk that loses a placeholder stays in English."""
+    parts, did_any = [], False
+    for chunk in re.split(r"(?<=[.!?\]])\s+", text):
+        if not chunk.strip():
+            continue
+        held: list[str] = []
+
+        def hold(m):
+            held.append(m.group(0))
+            return f"X{len(held) - 1}Q"
+        masked = PROTECT.sub(hold, chunk)
+        out, did = await speech.translate(masked[:900], "en", lang)
+        if did and all(f"X{i}Q" in out for i in range(len(held))):
+            for i, h in enumerate(held):
+                out = out.replace(f"X{i}Q", h)
+            parts.append(out)
+            did_any = True
+        else:
+            parts.append(chunk)
+    return " ".join(parts), did_any
+
+
 async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
     """The event stream of one doctor turn. Raises AppError only before the first event (the router turns it into an envelope or an error event)."""
     q = re.sub(r"[\x00-\x1f\x7f]+", " ", body.message).strip()[:500]  # the doctor is the principal: their own words are not sanitised, record text is
@@ -214,4 +240,11 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
         sources = []
     if dropped and used_llm:
         out["dropped_sentences"] = dropped
+    lang = getattr(body, "language", None)
+    if lang and lang != "en" and lang in speech.SARVAM_CODES and state in ("answered", "refused"):  # the grounded English answer is checked first, then translated, citation numbers kept
+        english = answer
+        answer, did = await _translate_safe(answer, lang)
+        out["answer_language"] = lang if did else "en"
+        if did:
+            out["answer_en"] = english  # machine translation is a draft: the grounded English stays available to check against
     yield {"type": "answer", "answer": answer, "sources": sources, "state": state, "confirm": r.card, "steps": r.steps, **out}

@@ -121,7 +121,7 @@ def _finalize(r: Run, sentences: list[tuple[str, list[int]]]) -> tuple[str, list
     sources = []
     for old in order:
         t, f = r.facts[old - 1]
-        sources.append({"n": new[old], "kind": _kind(t, f), **f.source, "id": str(f.source["id"])})
+        sources.append({"n": new[old], "kind": _kind(t, f), **f.source, "id": str(f.source["id"]), "snippet": (f.text or "")[:260]})
     return prose, sources
 
 

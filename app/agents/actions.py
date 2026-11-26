@@ -79,7 +79,7 @@ async def undo(session: AsyncSession, principal: Principal, action_id: str) -> d
     if a.status != "confirmed":
         raise Conflict("ACTION_NOT_UNDOABLE", f"This card is {a.status}.")
     if a.undo_until is None or a.undo_until < utcnow():
-        raise Conflict("UNDO_WINDOW_CLOSED", f"The {UNDO_SECONDS} second undo window has passed. Edit the prescription by hand.")
+        raise Conflict("UNDO_WINDOW_CLOSED", f"The {UNDO_SECONDS} second undo window has passed. Change it by hand.")
     await authorize(session, principal, str(a.patient_id), "write", "agent_undo")
     r = a.result or {}
     if a.kind == "patient_message":

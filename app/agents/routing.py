@@ -108,3 +108,25 @@ async def doctor_plan(ctx: Ctx, message: str, patient_id: str | None, consult_id
         words = [w for w in re.findall(r"[a-z]{3,}", q) if w not in ("find", "search", "who", "patient", "patients", "list", "the", "for", "show", "give", "all", "has", "have", "can", "you")]
         plan.append(("patient_search", {"query": " ".join(words)[:80]}))
     return plan[:MAX_TOOLS], None
+
+
+async def doctor_extra_plan(ctx: Ctx, message: str, patient_id: str | None) -> tuple[list[tuple[str, dict]] | None, str | None]:
+    """Offline routing for the phase 18 tools: device data and a staged patient message. (None, None) means neither was asked."""
+    q = message.lower()
+    msg_words = has(q, ["message", "notify", "remind", "reminder", "tell the patient", "send"]) and has(q, ["patient", "message", "remind", "reminder"]) and not has(q, ["interact", "interaction", "procedure"])
+    if msg_words and (":" in message or has(q, ["reminder", "remind"])):
+        pid, why = await resolve_patient(ctx, message, patient_id)
+        if not pid:
+            return [], why
+        body = message.split(":", 1)[1].strip() if ":" in message else "Please take your medicines on time and contact the clinic if you have any questions."
+        if len(body) < 2:
+            return [], "Write the message after a colon, for example: message Asha: please book your follow up."
+        kind = "reminder" if has(q, ["remind", "reminder"]) else "note"
+        return [("draft_patient_message", {"patient_id": pid, "title": "A note from your doctor" if kind == "note" else "A reminder from your doctor", "body": body[:1000], "kind": kind})], None
+    if has(q, ["vitals", "vital", "heart rate", "pulse", "blood pressure", "glucose", "sugar", "steps", "device", "devices", "synced", "sync", "monitoring", "readings"]):
+        pid, why = await resolve_patient(ctx, message, patient_id)
+        if not pid:
+            return [], why
+        t = next((k for k, words in VITAL_WORDS.items() if has(q, words)), None)
+        return [("patient_vitals", {"patient_id": pid, **({"type": t} if t in SPEC else {})})], None
+    return None, None

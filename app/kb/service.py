@@ -10,7 +10,7 @@ from app.providers import embed
 from app.rag.pipeline import content
 
 log = logging.getLogger("niramaya.kb")
-MIN_SCORE = 0.2
+MIN_SCORE = 0.3
 
 
 async def embed_one(text: str) -> list[float] | None:

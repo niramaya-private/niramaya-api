@@ -11,6 +11,8 @@ from app.rag.pipeline import content
 
 log = logging.getLogger("niramaya.kb")
 MIN_SCORE = 0.3
+# Words that appear in many questions and rules without saying what they are about. They never count as a match on their own.
+GENERIC = {"before", "after", "with", "have", "what", "did", "how", "about", "treated", "treat", "prescribe", "prescribed", "protocol", "patient", "patients", "previous", "previously", "earlier", "ever", "when", "which", "should", "would", "could", "need", "give", "does", "doctor"}
 
 
 async def embed_one(text: str) -> list[float] | None:
@@ -40,7 +42,7 @@ async def search(session: AsyncSession, model, doctor_id: uuid.UUID, query: str,
     scored = []
     for r, sim in rows.values():
         text = (r.title + " " + r.body) if model is KbEntry else r.text
-        shared = len(qt & content(text))
+        shared = len((qt - GENERIC) & (content(text) - GENERIC))
         if shared > 0:
             scored.append((r, 0.5 * max(sim, 0.0) + 0.5 * min(1.0, shared / 2)))
     return [(r, s) for r, s in sorted(scored, key=lambda x: -x[1]) if s >= MIN_SCORE][:limit]

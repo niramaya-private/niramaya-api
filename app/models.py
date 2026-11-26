@@ -269,6 +269,7 @@ class TranscriptSegment(Base):
     lang: Mapped[str | None] = mapped_column(String(5), nullable=True)
     source: Mapped[str] = mapped_column(String(8))  # audio | typed
     engine: Mapped[str | None] = mapped_column(String(10), nullable=True)
+    speaker_by: Mapped[str] = mapped_column(String(8), default="typed")  # typed | guess | manual
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -686,6 +687,7 @@ class PatientMessage(Base):
     patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
     doctor_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     consult_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    prescription_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)  # the signed prescription attached as a PDF
     title: Mapped[str] = mapped_column(String(120))
     body: Mapped[str] = mapped_column(String(1000))
     kind: Mapped[str] = mapped_column(String(10), default="note")  # note | reminder | followup

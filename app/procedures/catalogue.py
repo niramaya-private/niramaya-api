@@ -1,6 +1,8 @@
 """Procedure catalogue and rule vocabulary. A starting set written for the prototype, NOT clinician reviewed.
 Every rule carries an id and reviewed=False so the screens can say so honestly (spec 0020)."""
 
+import re
+
 RULESET = {"engine": "proc-1.0", "reviewed": False, "owner": "unassigned", "note": "Starting rules written for a prototype. Not reviewed by a clinician."}
 
 # agent word lists: what a recorded allergy has to contain to count as this agent
@@ -115,3 +117,58 @@ def match(text: str) -> dict | None:
         if t == p["name"].lower() or t in [a.lower() for a in p["aliases"]]:
             return p
     return None
+
+
+# Spoken words that mean a catalogue procedure, beyond its name and aliases. Added in spec 0027 so the consult agent can tell
+# which procedures the system knows. A word listed here is only ever matched to ONE procedure, never guessed.
+SYNONYMS = {
+    "PROC-SUTURE": ["suturing", "suture", "sutures", "stitching", "stitch", "stitching up", "wound closure", "closing the wound"],
+    "PROC-XRAY": ["x ray", "xray", "x rays", "chest x ray"],
+    "PROC-IND": ["drain the abscess", "draining the abscess", "incision and drainage"],
+    "PROC-CAST": ["plaster", "plaster cast", "cast", "splint"],
+    "PROC-VACCINE": ["vaccination", "vaccinate", "immunization", "tetanus shot", "tt injection"],
+    "PROC-IM-INJ": ["intramuscular injection", "im shot"],
+    "PROC-IV-ABX": ["intravenous antibiotic", "iv antibiotics"],
+    "PROC-DENT-EXT": ["extract the tooth", "tooth pulled", "extraction"],
+    "PROC-DENT-RCT": ["root canal"],
+    "PROC-ENDOSCOPY": ["endoscopy", "upper endoscopy", "gastroscopy"],
+    "PROC-COLONO": ["colonoscopy"],
+    "PROC-BIOPSY": ["biopsies"],
+    "PROC-CHOLECYS": ["gallbladder surgery", "cholecystectomy"],
+    "PROC-APPEND": ["appendicectomy", "appendix surgery"],
+    "PROC-KNEE-REPL": ["knee replacement surgery", "total knee replacement"],
+    "PROC-HIP-REPL": ["hip replacement surgery"],
+    "PROC-CT-CONTRAST": ["ct scan with contrast", "contrast scan"],
+    "PROC-LA": ["local anaesthetic", "local anesthetic", "numbing injection"],
+    "PROC-BLOODTX": ["blood transfusion"],
+    "PROC-CATARACT": ["cataract surgery"],
+    "PROC-CSECTION": ["caesarean", "caesarean section"],
+}
+for _pid, _words in SYNONYMS.items():
+    _e = BY_ID[_pid]
+    _e["aliases"] = list(dict.fromkeys(_e["aliases"] + _words))
+
+_NEG = re.compile(r"\b(no need|not need|don'?t need|do not need|doesn'?t need|without|no |not |cancel|avoid|did not|didn'?t|never)\b", re.I)
+
+
+def find_in_text(text: str) -> list[tuple[dict, str]]:
+    """Procedures spoken in a sentence: [(catalogue entry, the words that matched)]. Whole words only, negated mentions
+    ("no need for stitches") are skipped, and an alias that two procedures share is skipped rather than guessed."""
+    t = " " + re.sub(r"[-_/]", " ", (text or "").lower()) + " "
+    if _NEG.search(t):
+        return []
+    hits: list[tuple[int, dict, str]] = []
+    claimed: dict[str, int] = {}
+    for p in PROCEDURES:
+        for w in {p["name"].lower(), *[a.lower() for a in p["aliases"]]}:
+            claimed[w] = claimed.get(w, 0) + 1
+    for p in PROCEDURES:
+        for w in sorted({p["name"].lower(), *[a.lower() for a in p["aliases"]]}, key=len, reverse=True):
+            if claimed[w] > 1 or len(w) < 3:
+                continue
+            m = re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", t)
+            if m:
+                hits.append((m.start(), p, w))
+                break
+    hits.sort(key=lambda h: h[0])
+    return [(p, w) for _, p, w in hits]

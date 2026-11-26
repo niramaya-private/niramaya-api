@@ -125,3 +125,30 @@ async def apply_to_medicines(session: AsyncSession, rx: Prescription, items: lis
                                    generic_name=i.generic, dose_text=i.dose_text or "", times=i.times or [], start_date=today,
                                    end_date=today + timedelta(days=i.duration_days - 1) if i.duration_days else None,
                                    instructions=(i.instructions or "")[:300] or None, source="doctor"))
+
+
+def _instructions(m: dict) -> str | None:
+    """The doctor's words, and the route when it is not the usual tablet by mouth."""
+    parts = [f"Route: {m['route']}." if m.get("route") else None, (m.get("instructions") or "").strip() or None]
+    return " ".join(x for x in parts if x)[:300] or None
+
+
+async def sync_from_consult_draft(session: AsyncSession, consult, patient: Patient, doctor_id: uuid.UUID, data: dict) -> Prescription | None:
+    """The consult draft becomes a draft prescription (or updates the one already there). None when no medicine was drafted."""
+    meds = [{**m, "instructions": _instructions(m)} for m in data.get("medicines") or [] if m.get("name")]
+    if not meds:
+        return None
+    rx = await session.scalar(select(Prescription).where(Prescription.consult_id == consult.id, Prescription.status != "voided").order_by(Prescription.created_at.desc()))
+    if rx is not None and rx.status != "draft":
+        return rx
+    user = await session.get(User, patient.user_id)
+    if rx is None:
+        rx = Prescription(patient_id=patient.id, doctor_user_id=doctor_id, consult_id=consult.id, language=user.preferred_language)
+        session.add(rx)
+        await session.flush()
+        old = []
+    else:
+        old = (await session.scalars(select(PrescriptionItem).where(PrescriptionItem.prescription_id == rx.id))).all()
+    rx.diagnosis, rx.advice, rx.tests, rx.follow_up_days = data.get("diagnosis", []), data.get("advice", []), data.get("tests", []), data.get("follow_up_days")
+    await replace_items(session, rx, list(old), meds)
+    return rx

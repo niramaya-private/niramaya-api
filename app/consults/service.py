@@ -7,7 +7,9 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.consults.extract import extract
+from app.consults import diarize
+from app.consults.draftmerge import merge
+from app.consults.extract import extract_segments
 from app.core.errors import AppError, Conflict, NotFound
 from app.db import SessionLocal, utcnow
 from app.models import Consult, ConsultAudio, ConsultDraft, Patient, TranscriptSegment, User
@@ -52,8 +54,12 @@ def require_active(c: Consult) -> None:
 async def add_segment(session: AsyncSession, c: Consult, text: str, *, speaker: str, source: str, lang: str | None,
                       engine: str | None = None) -> TranscriptSegment:
     row = await session.scalar(select(Consult).where(Consult.id == c.id).with_for_update())
+    by = "typed"
+    if speaker == "unknown" and source == "audio":  # live clips carry no speaker, so guess from the words (see diarize.py)
+        prev = await session.scalar(select(TranscriptSegment.speaker).where(TranscriptSegment.consult_id == c.id).order_by(TranscriptSegment.seq.desc()).limit(1))
+        speaker, by = diarize.guess(text, prev), "guess"
     seg = TranscriptSegment(consult_id=c.id, seq=row.next_seq, speaker=speaker, text=text, source=source,
-                            lang=lang or speech.guess_language(text), engine=engine)
+                            lang=lang or speech.guess_language(text), engine=engine, speaker_by=by)
     row.next_seq += 1
     session.add(seg)
     await session.flush()
@@ -63,13 +69,13 @@ async def add_segment(session: AsyncSession, c: Consult, text: str, *, speaker: 
 async def publish_segment(c: Consult, seg: TranscriptSegment) -> None:
     await hub.publish(c.doctor_user_id, "transcript_segment", {
         "consult_id": str(c.id), "seq": seg.seq, "text": seg.text, "speaker": seg.speaker, "lang": seg.lang,
-        "source": seg.source})
+        "source": seg.source, "speaker_by": seg.speaker_by})
 
 
-async def transcript_text(session: AsyncSession, consult_id: uuid.UUID) -> str:
+async def transcript_lines(session: AsyncSession, consult_id: uuid.UUID) -> list[dict]:
     rows = (await session.scalars(select(TranscriptSegment).where(TranscriptSegment.consult_id == consult_id)
                                   .order_by(TranscriptSegment.seq))).all()
-    return "\n".join(r.text for r in rows)
+    return [{"seq": r.seq, "speaker": r.speaker, "text": r.text} for r in rows]
 
 
 # ---- audio ----
@@ -137,14 +143,15 @@ async def refresh_draft(consult_id: uuid.UUID, force: bool = False, final: bool 
             if c is None:
                 return None
             d = await s.scalar(select(ConsultDraft).where(ConsultDraft.consult_id == consult_id).with_for_update())
-            if d is not None and (d.status == "confirmed" or (d.edited and not force)):
+            if d is not None and d.status == "confirmed":
                 return d.data
-            data = await extract(await transcript_text(s, consult_id), model=final or force)
+            machine = await extract_segments(await transcript_lines(s, consult_id), model=final or force)
+            data = merge(d.data if d is not None else None, machine)  # the doctor's edits and removals survive a refresh
             if d is None:
                 d = ConsultDraft(consult_id=consult_id, data=data)
                 s.add(d)
             else:
-                d.data, d.version, d.updated_at, d.edited = data, d.version + 1, utcnow(), False
+                d.data, d.version, d.updated_at = data, d.version + 1, utcnow()
             await s.commit()
             await hub.publish(c.doctor_user_id, "draft_updated", {"consult_id": str(c.id), "version": d.version})
             return data
@@ -153,13 +160,13 @@ async def refresh_draft(consult_id: uuid.UUID, force: bool = False, final: bool 
         return None
 
 
-async def end(session: AsyncSession, c: Consult) -> None:
+async def end(session: AsyncSession, c: Consult, final: bool = True) -> None:
     if c.status == "ended":
         return
     c.status, c.ended_at = "ended", utcnow()
     await session.commit()
     await transcribe_window(c.id, flush=True)
-    await refresh_draft(c.id, final=True)
+    await refresh_draft(c.id, final=final)
     await hub.publish(c.doctor_user_id, "consult_ended", {"consult_id": str(c.id)})
 
 

@@ -1,15 +1,11 @@
-"""Turns a consult transcript into a structured draft. Rules by default, Gemini when a key is set.
+"""Turns a consult transcript into a structured draft. Rules by default, the language model chain when a key is set.
 Whatever produces the draft, the result is checked against the drug catalog and stays a draft until a doctor confirms."""
-import json
 import logging
 import re
 
-from app.careplan.analytes import canon, find_tests
-
-import httpx
-
-from app.config import get_settings
+from app.careplan.analytes import find_tests
 from app.drugs.catalog import scan_text
+from app.procedures import catalogue
 
 log = logging.getLogger("niramaya.extract")
 
@@ -129,69 +125,135 @@ def extract_rules(text: str) -> dict:
             "tests": tests, "follow_up_days": follow, "engine": "rules"}
 
 
-_SCHEMA = {"type": "OBJECT", "properties": {
-    "complaints": {"type": "ARRAY", "items": {"type": "STRING"}}, "diagnosis": {"type": "ARRAY", "items": {"type": "STRING"}},
-    "advice": {"type": "ARRAY", "items": {"type": "STRING"}}, "follow_up_days": {"type": "INTEGER"},
-    "tests": {"type": "ARRAY", "items": {"type": "STRING"}},
-    "medicines": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-        "name": {"type": "STRING"}, "dose_text": {"type": "STRING"}, "times_per_day": {"type": "INTEGER"},
-        "duration_days": {"type": "INTEGER"}, "food": {"type": "STRING"}, "action": {"type": "STRING"}},
-        "required": ["name", "action"]}}}, "required": ["complaints", "diagnosis", "medicines", "advice"]}
-_TIMES = {1: ["08:00"], 2: ["08:00", "20:00"], 3: ["08:00", "14:00", "20:00"], 4: ["07:00", "12:00", "17:00", "22:00"]}
+
+# ---- spec 0027: sources, speakers, procedures, history and examination ----
+ROUTE = [(re.compile(r"\b(inhaler|inhale|nebuli[sz]\w*|puffs?)\b", re.I), "inhaled"), (re.compile(r"\b(cream|ointment|gel|lotion|apply|topical)\b", re.I), "topical"),
+         (re.compile(r"\b(injection|inj|syringe|shot)\b", re.I), "injection"), (re.compile(r"\b(drops?|eye drop|ear drop)\b", re.I), "drops")]
+EXAM = re.compile(r"\b(on examination|examin\w+|bp (?:is|of)?\s*\d|blood pressure (?:is|of)?\s*\d|pulse (?:is|of)?\s*\d|temperature (?:is|of)?\s*\d|spo2|oxygen (?:level|saturation)|"
+                  r"chest is clear|throat (?:is|looks|shows)|lungs? (?:are|is|sound)|abdomen (?:is|soft)|auscultat\w+|heart sounds?|no (?:swelling|rash) (?:seen|noted))", re.I)
+HIST = re.compile(r"\b(since (?:yesterday|last|\d+)|for (?:the last )?\d+ (?:days?|weeks?|months?)|history of|known (?:case|patient) of|i (?:take|am taking|'m taking)|"
+                  r"allergic to|allergy to|had (?:a )?(?:surgery|operation)|runs in (?:the )?family|last (?:week|month|year))", re.I)
+BODY = "knee|back|neck|shoulder|ankle|joint|joints|leg|legs|hand|foot|ear|tooth|eye|eyes|hip|wrist|elbow|jaw|muscle|stomach|throat|chest|head|arm|finger|toe"
+PAINFUL = [re.compile(r"\bmy (" + BODY + r")\b[^.]{0,12}\b(?:hurts?|paining|aching|is sore)\b", re.I), re.compile(r"\b(" + BODY + r") (?:pain|ache)\b", re.I)]
+QUESTION = re.compile(r"\?\s*$")
+NEGATED = re.compile(r"\b(no|not|without|never|nahi|don't have|do not have|denies|free of)\b(?:(?!\bbut\b)[^.,;]){0,25}$", re.I)
 
 
-def _food(raw: str | None) -> str | None:
-    """Gemini answers in free words. Map to the values the app understands, or None."""
-    t = (raw or "").lower().replace("_", " ")
-    for pat, label in FOOD:
-        if pat.search(t):
-            return label
-    return None
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", _digits(s).lower()).strip()
 
 
-async def extract_gemini(text: str) -> dict:
-    s = get_settings()
-    body = {"contents": [{"parts": [{"text": "You are a clinical scribe. Read this doctor and patient conversation (any "
-            "Indian language or mixed) and fill the schema in English. Use only what was said. Never invent a dose, "
-            "drug, diagnosis or duration. Leave a field empty if it was not said. action is start or stop. tests are lab tests, scans or investigations the doctor asks the patient to get done. follow_up_days is the number of days until the review the doctor asks for (2 weeks is 14).\n\n" + text}]}],
-            "generationConfig": {"responseMimeType": "application/json", "responseSchema": _SCHEMA, "temperature": 0}}
-    async with httpx.AsyncClient(timeout=60) as c:
-        r = await c.post(f"https://generativelanguage.googleapis.com/v1beta/models/{s.gemini_model}:generateContent",
-                         headers={"x-goog-api-key": s.gemini_api_key}, json=body)
-    r.raise_for_status()
-    j = json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])
-    meds = []
-    for m in j.get("medicines", []):
-        found = scan_text(m.get("name", ""))
-        n = m.get("times_per_day") or 0
-        meds.append({"name": m["name"], "generic": found[0][0].generic if found else None, "dose_text": m.get("dose_text") or None,
-                     "times": _TIMES.get(n, []), "duration_days": m.get("duration_days") or None,
-                     "food": _food(m.get("food")), "action": "stop" if m.get("action") == "stop" else "start",
-                     "source_text": "", "matched": bool(found),
-                     "needs_review": [k for k, v in (("dose", m.get("dose_text")), ("frequency", n)) if not v]
-                     + ([] if found else ["unknown drug"])})
-    rules = extract_rules(text)  # deterministic cross-check: keep what the rules found for tests and follow up
-    tests = list(j.get("tests", []))
-    have = {canon(x) or x.lower() for x in tests}
-    for t in rules["tests"]:
-        if (canon(t) or t.lower()) not in have:
-            tests.append(t)
-            have.add(canon(t) or t.lower())
-    return {"complaints": j.get("complaints", []), "diagnosis": j.get("diagnosis", []), "medicines": meds,
-            "advice": j.get("advice", []), "tests": tests, "follow_up_days": j.get("follow_up_days") or rules["follow_up_days"],
-            "engine": "gemini"}
+def ikey(s: str) -> str:
+    return re.sub(r"\s+", " ", (s or "").strip().lower())
 
 
-async def extract(text: str, model: bool = True) -> dict:
-    """model=False keeps live updates on the free rule based reader. The model runs when the visit ends or on request,
-    so one consult is one call, not one per spoken line (free tier quotas are small)."""
-    if model and get_settings().gemini_api_key and text.strip():
-        try:
-            return await extract_gemini(text)
-        except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-            quota = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
-            log.warning("gemini extraction failed, using rules: %s%s", type(exc).__name__, " (quota)" if quota else "")
-            d = extract_rules(text)
-            d["engine"] = "rules (gemini quota used up)" if quota else "rules (gemini failed)"
-            return d
-    return extract_rules(text)
+def _word(w: str, t: str) -> bool:
+    return bool(re.search(r"(?<![\w])" + re.escape(w.lower()) + r"(?![\w])", t))
+
+
+def _seqs(segs: list[dict], pred) -> list[int]:
+    return [x["seq"] for x in segs if pred(x)]
+
+
+def extract_rules_segments(segs: list[dict]) -> dict:
+    """segs: [{seq, speaker, text}]. The deterministic reader, with the transcript line numbers every item came from.
+    A line the doctor marked as Patient never turns into a medicine, diagnosis, advice, test or follow up."""
+    clin = [x for x in segs if x["speaker"] != "patient" and x["text"].strip()]
+    r = extract_rules("\n".join(x["text"] for x in clin)) if clin else extract_rules("")
+    src: dict[str, dict[str, list[int]]] = {k: {} for k in ("complaints", "history", "examination", "diagnosis", "advice", "tests", "medicines", "procedures", "follow_up")}
+
+    complaints, history, exam = [], [], []
+    for x in segs:
+        if not x["text"].strip():
+            continue
+        asked = x["speaker"] == "doctor" and bool(QUESTION.search(x["text"].strip()))
+        if not asked:
+            for sent in _sentences(_digits(x["text"])):
+                low = sent.lower()
+                for pat in PAINFUL:
+                    m = pat.search(low)
+                    if m and not NEGATED.search(low[:m.start()]):
+                        name = f"{m.group(1).lower()} pain"
+                        if name not in complaints and name not in ("chest pain", "stomach pain", "throat pain", "head pain"):
+                            complaints.append(name)
+                        if name in complaints and x["seq"] not in src["complaints"].setdefault(ikey(name), []):
+                            src["complaints"][ikey(name)].append(x["seq"])
+                for name, keys in SYMPTOMS.items():
+                    at = [low.find(k.lower()) for k in keys if k.lower() in low]
+                    if at and not NEGATED.search(low[:min(at)]):  # "no chest pain" is not a complaint
+                        if name not in complaints:
+                            complaints.append(name)
+                        if x["seq"] not in src["complaints"].setdefault(ikey(name), []):
+                            src["complaints"][ikey(name)].append(x["seq"])
+        for sent in _sentences(_digits(x["text"])):
+            if x["speaker"] != "doctor" and HIST.search(sent) and not asked:
+                sent = re.sub(r"^\s*(?:doctor|sir|madam)[,.]?\s+", "", sent, flags=re.I)
+                k = ikey(sent)
+                if k not in src["history"]:
+                    history.append(sent)
+                src["history"].setdefault(k, []).append(x["seq"])
+            if x["speaker"] != "patient" and EXAM.search(sent):
+                k = ikey(sent)
+                if k not in src["examination"]:
+                    exam.append(sent)
+                src["examination"].setdefault(k, []).append(x["seq"])
+    for d in r["diagnosis"]:
+        src["diagnosis"][ikey(d)] = _seqs(clin, lambda x, d=d: d.lower() in _norm(x["text"]))
+    for a in r["advice"]:
+        src["advice"][ikey(a)] = _seqs(clin, lambda x, a=a: a.lower() in _norm(x["text"]))
+    for tname in r["tests"]:
+        src["tests"][ikey(tname)] = _seqs(clin, lambda x, tname=tname: tname.lower() in [n.lower() for n in find_tests(x["text"])])
+    for m in r["medicines"]:
+        g = m.get("generic")
+        seqs = _seqs(clin, lambda x, m=m, g=g: _word(m["name"], _norm(x["text"])) or any(d.generic == g for d, *_ in scan_text(x["text"])))
+        m["source_seqs"] = seqs
+        src["medicines"][ikey(g or m["name"])] = seqs
+        m["route"] = next((lab for pat, lab in ROUTE if pat.search(m.get("source_text") or "")), None)
+        m["instructions"] = None
+    if r["follow_up_days"]:
+        src["follow_up"]["follow_up"] = _seqs(clin, lambda x: bool(FOLLOW.search(_digits(x["text"]))))
+
+    procs = []
+    for x in clin:
+        for sent in _sentences(x["text"]):
+            if QUESTION.search(sent):
+                continue
+            for p, _w in catalogue.find_in_text(sent):
+                if all(q["procedure_id"] != p["id"] for q in procs):
+                    procs.append({"name": p["name"], "procedure_id": p["id"], "matched": True})
+                src["procedures"].setdefault(p["id"], [])
+                if x["seq"] not in src["procedures"][p["id"]]:
+                    src["procedures"][p["id"]].append(x["seq"])
+    out = {"complaints": complaints, "history": history, "examination": exam, "diagnosis": r["diagnosis"], "medicines": r["medicines"],
+           "advice": r["advice"], "tests": r["tests"], "follow_up_days": r["follow_up_days"], "procedures": procs, "sources": src, "engine": "rules"}
+    return drop_unsupported(out)
+
+
+def drop_unsupported(d: dict) -> dict:
+    """Never invent: an item with no transcript line behind it is removed, whoever produced it."""
+    src = d["sources"]
+    for sec in ("complaints", "history", "examination", "diagnosis", "advice", "tests"):
+        d[sec] = [x for x in d[sec] if src.get(sec, {}).get(ikey(x))]
+    d["medicines"] = [m for m in d["medicines"] if src["medicines"].get(ikey(m.get("generic") or m["name"]))]
+    d["procedures"] = [p for p in d["procedures"] if src["procedures"].get(p.get("procedure_id") or ikey(p["name"]))]
+    if d.get("follow_up_days") and not src.get("follow_up", {}).get("follow_up"):
+        d["follow_up_days"] = None
+    return d
+
+
+async def extract_segments(segs: list[dict], model: bool = True) -> dict:
+    """model=False keeps live updates on the free rule reader. The language model runs when the visit ends or on request,
+    so one consult is one call, not one per spoken line. Quota and failures fall back to the rules and say so."""
+    rules = extract_rules_segments(segs)
+    if not (model and any(x["text"].strip() for x in segs)):
+        return rules
+    from app.consults import extract_llm
+    from app.providers.llm import LLMUnavailable, provider_name
+    if provider_name() == "fake":
+        return rules
+    try:
+        return await extract_llm.extract(segs, rules)
+    except LLMUnavailable as exc:
+        log.warning("llm extraction failed (%s), using rules", exc.code)
+        rules["engine"] = "rules (model quota used up)" if exc.code == "LLM_QUOTA" else "rules (model failed)"
+        return rules

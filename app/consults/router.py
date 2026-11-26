@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.config import LANGUAGES
-from app.consults import live_audio, service, wrapup
+from app.consults import draftmerge, finalize, live_audio, risk, service, wrapup
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound
@@ -60,10 +60,35 @@ class MedDraft(BaseModel):
     matched: bool = True
     needs_review: list[str] = []
     source_text: str | None = None
+    route: str | None = Field(default=None, max_length=30)
+    instructions: str | None = Field(default=None, max_length=300)
+    source_seqs: list[int] = Field(default=[], max_length=40)
+
+
+class ProcDraft(BaseModel):
+    name: str = Field(min_length=2, max_length=160)
+    procedure_id: str | None = Field(default=None, max_length=40)
+    matched: bool = False
+
+
+class SpeakerIn(BaseModel):
+    speaker: Literal["doctor", "patient", "unknown"]
+
+
+class FinalizeIn(BaseModel):
+    reasons: dict[str, str] = Field(default={}, max_length=40)
+
+
+class ReasonIn(BaseModel):
+    key: str = Field(min_length=3, max_length=200)
+    reason: str = Field(min_length=1, max_length=400)
 
 
 class DraftIn(BaseModel):
     complaints: list[str] = Field(default=[], max_length=30)
+    history: list[str] = Field(default=[], max_length=30)
+    examination: list[str] = Field(default=[], max_length=30)
+    procedures: list[ProcDraft] = Field(default=[], max_length=10)
     diagnosis: list[str] = Field(default=[], max_length=20)
     medicines: list[MedDraft] = Field(default=[], max_length=30)
     advice: list[str] = Field(default=[], max_length=30)
@@ -110,13 +135,16 @@ async def list_mine(status: str | None = Query(None, pattern="^(active|ended)$")
 
 @router.get("/{consult_id}")
 async def get_one(consult_id: str, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
-    c, _ = await _mine(session, principal, consult_id, "read")
+    c, patient = await _mine(session, principal, consult_id, "read")
     segs = (await session.scalars(select(TranscriptSegment).where(TranscriptSegment.consult_id == c.id)
                                   .order_by(TranscriptSegment.seq))).all()
     d = await session.scalar(select(ConsultDraft).where(ConsultDraft.consult_id == c.id))
     await session.commit()
-    return ok({**consult_dict(c), "segments": [{"seq": s.seq, "speaker": s.speaker, "text": s.text, "lang": s.lang,
-                                                "source": s.source} for s in segs], "draft": draft_dict(d)})
+    pu = await session.get(User, patient.user_id)
+    return ok({**consult_dict(c), "patient_name": pu.name if pu else None, "avatar_seed": patient.avatar_seed,
+               "age": risk._age(patient.date_of_birth), "sex": patient.sex,
+               "segments": [{"seq": s.seq, "speaker": s.speaker, "text": s.text, "lang": s.lang, "source": s.source, "speaker_by": s.speaker_by} for s in segs],
+               "draft": draft_dict(d)})
 
 
 @router.post("/{consult_id}/segments", status_code=201)
@@ -181,7 +209,7 @@ async def edit_draft(consult_id: str, body: DraftIn, principal: Principal = Depe
         session.add(d)
     if d.status == "confirmed":
         raise Conflict("DRAFT_CONFIRMED", "This draft is confirmed and can no longer be edited.")
-    d.data = {**body.model_dump(mode="json"), "engine": "doctor"}
+    d.data = draftmerge.after_edit(d.data, body.model_dump(mode="json"))
     d.edited, d.version, d.updated_at = True, d.version + 1, utcnow()
     await session.commit()
     return ok(draft_dict(d))
@@ -213,3 +241,47 @@ async def confirm(consult_id: str, principal: Principal = Depends(doctor), sessi
               resource_type="consult", resource_id=str(c.id), patient_id=patient.id, ip=principal.ip)
     await session.commit()
     return ok(draft_dict(d))
+
+
+@router.get("/{consult_id}/risk")
+async def get_risk(consult_id: str, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """History at a glance and every flag for this consult, from the record and the draft. Deterministic rules, no model."""
+    c, patient = await _mine(session, principal, consult_id, "read")
+    out = await risk.assess(session, c, patient)
+    await session.commit()
+    return ok(out)
+
+
+@router.post("/{consult_id}/risk/override")
+async def risk_override(consult_id: str, body: ReasonIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    c, patient = await _mine(session, principal, consult_id, "write")
+    await risk.override(session, c, patient, principal.user, body.key, body.reason)
+    out = await risk.assess(session, c, patient)
+    await session.commit()
+    return ok(out)
+
+
+@router.patch("/{consult_id}/segments/{seq}")
+async def flip_speaker(consult_id: str, seq: int, body: SpeakerIn, bg: BackgroundTasks, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """The doctor says who spoke a line. It is never guessed again, and the notes are re-read without the patient's words as orders."""
+    c, patient = await _mine(session, principal, consult_id, "write")
+    seg = await session.scalar(select(TranscriptSegment).where(TranscriptSegment.consult_id == c.id, TranscriptSegment.seq == seq))
+    if seg is None:
+        raise NotFound("SEGMENT_NOT_FOUND", "No such line.")
+    d = await session.scalar(select(ConsultDraft).where(ConsultDraft.consult_id == c.id))
+    if d is not None and d.status == "confirmed":
+        raise Conflict("DRAFT_CONFIRMED", "The notes are confirmed, so the transcript can no longer change.")
+    seg.speaker, seg.speaker_by = body.speaker, "manual"
+    add_audit(session, "consult.speaker_set", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="consult", resource_id=str(c.id), patient_id=patient.id,
+              ip=principal.ip, details={"seq": seq, "speaker": body.speaker})
+    await session.commit()
+    await service.publish_segment(c, seg)
+    bg.add_task(service.refresh_draft, c.id)
+    return ok({"seq": seg.seq, "speaker": seg.speaker, "speaker_by": seg.speaker_by})
+
+
+@router.post("/{consult_id}/finalize")
+async def finalize_consult(consult_id: str, body: FinalizeIn, bg: BackgroundTasks, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """Confirm and send: notes Draft to Confirmed, prescription signed with its PDF, message with the PDF in the patient's inbox."""
+    c, patient = await _mine(session, principal, consult_id, "write")
+    return ok(await finalize.run(session, principal, c, patient, body.reasons, bg))

@@ -69,6 +69,10 @@ async def run_check(session: AsyncSession, consult: Consult, patient: Patient, u
     proc = catalogue.BY_ID.get(consult.planned_procedure_id or "") or catalogue.match(consult.planned_procedure)
     if proc is None:
         raise ValidationError("PROCEDURE_UNKNOWN", "This procedure is not in the catalogue yet, so it cannot be checked. Pick one from the list.")
+    return await run_check_for(session, consult, patient, user, language, proc)
+
+
+async def run_check_for(session: AsyncSession, consult: Consult, patient: Patient, user: User, language: str, proc: dict) -> dict:
     res = evaluate(proc, await facts_for(session, patient, consult))
     chk = ProcedureCheck(consult_id=consult.id, patient_id=patient.id, procedure=proc["name"], procedure_id=proc["id"], findings=res["findings"],
                          coverage=res["coverage"], summary=res["summary"], engine=res["coverage"]["ruleset"]["engine"], created_by=user.id)

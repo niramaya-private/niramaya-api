@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, Query
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app import graph, storage
@@ -24,6 +24,7 @@ from app.drugs import knowledge
 from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
 from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS, HOLD, HOLD_LABEL, LAB_LABEL, PROCEDURES, RULESET
 from app.procedures.rules import HOLD_IDS, MAX_LAB_AGE_DAYS
+from app.privacy.erasure import purge_derived
 from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
@@ -393,7 +394,7 @@ async def resolve_privacy(req_id: str, body: Resolve, principal: Principal = Dep
     if r.status != "open":
         raise Conflict("REQUEST_DECIDED", f"This request is already {r.status}.")
     r.status, r.resolved_by, r.resolution_note, r.resolved_at = body.outcome, principal.user_id, body.note.strip(), utcnow()
-    add_audit(session, "privacy.request_resolve", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="privacy_request", resource_id=str(r.id), patient_id=r.patient_id, details={"outcome": body.outcome})
+    add_audit(session, "privacy.request_resolve", "allow", actor_user_id=principal.user_id, actor_role="admin", resource_type="privacy_request", resource_id=str(r.id), patient_id=r.patient_id, details={"outcome": body.outcome, **({"removed": removed} if body.outcome == "done" else {})})
     await session.commit()
     return ok({"id": r.id, "status": r.status})
 

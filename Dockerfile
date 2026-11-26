@@ -8,6 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libpango-1.0-0 
 WORKDIR /srv
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
+RUN mkdir -p /srv/models && chmod 755 /srv/models
+# Speaker voice model for telling the doctor from the patient by sound (WeSpeaker ResNet34, 26 MB, CPU, Apache 2.0). Pinned by checksum.
+ADD --checksum=sha256:7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068 --chmod=644 https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx /srv/models/wespeaker_resnet34_lm.onnx
 COPY app app
 COPY scripts scripts
 ENV PATH=/srv/.venv/bin:$PATH XDG_CACHE_HOME=/tmp/.cache

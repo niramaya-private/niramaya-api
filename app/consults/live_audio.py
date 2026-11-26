@@ -5,6 +5,7 @@ import asyncio
 import logging
 import uuid
 
+from app.consults import voice
 from app.core.errors import AppError
 from app.db import SessionLocal
 from app.models import Consult
@@ -87,10 +88,13 @@ async def process(consult_id: uuid.UUID, seq: int, body: bytes, lang: str | None
             if not text and engine == "fake":
                 text, lang, engine, simulated = SIMULATED.format(seq=seq, secs=len(pcm) / 32000), "en", "fake", True
             if text:
-                seg = await service.add_segment(s, c, text, speaker="unknown", source="audio", lang=lang, engine=engine)
+                emb = None if (simulated or speech.MARK in pcm) else await asyncio.to_thread(voice.embed, pcm)  # the sound of this clip, if there is enough speech
+                seg = await service.add_segment(s, c, text, speaker="unknown", source="audio", lang=lang, engine=engine, voice=emb)
                 await s.commit()
                 await service.publish_segment(c, seg)
                 if not simulated:
+                    if emb:
+                        await service.relabel_speakers(consult_id)
                     await service.refresh_draft(consult_id)
     except Exception:
         log.exception("live audio clip failed")
@@ -103,3 +107,12 @@ async def _notify_error(consult_id: uuid.UUID, code: str) -> None:
         c = await s.get(Consult, consult_id)
         if c:
             await hub.publish(c.doctor_user_id, "scribe_error", {"consult_id": str(c.id), "code": code})
+
+
+async def wait_idle(consult_id: uuid.UUID, timeout: float = 10.0) -> bool:
+    """Wait until every clip received so far has been turned into a line. True when nothing is left in flight."""
+    waited = 0.0
+    while _inflight.get(consult_id) and waited < timeout:
+        await asyncio.sleep(0.2)
+        waited += 0.2
+    return not _inflight.get(consult_id)

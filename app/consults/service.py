@@ -10,9 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.consults import diarize
 from app.consults.draftmerge import merge
 from app.consults.extract import extract_segments
+from app.consults.translate import to_english
 from app.core.errors import AppError, Conflict, NotFound
 from app.db import SessionLocal, utcnow
-from app.models import Consult, ConsultAudio, ConsultDraft, Patient, TranscriptSegment, User
+from app.models import Consult, ConsultAudio, ConsultDraft, Patient, TranscriptSegment, User, Voiceprint
 from app.providers import speech
 from app.realtime.hub import hub
 
@@ -52,18 +53,47 @@ def require_active(c: Consult) -> None:
 
 
 async def add_segment(session: AsyncSession, c: Consult, text: str, *, speaker: str, source: str, lang: str | None,
-                      engine: str | None = None) -> TranscriptSegment:
+                      engine: str | None = None, voice: list[float] | None = None) -> TranscriptSegment:
     row = await session.scalar(select(Consult).where(Consult.id == c.id).with_for_update())
     by = "typed"
     if speaker == "unknown" and source == "audio":  # live clips carry no speaker, so guess from the words (see diarize.py)
         prev = await session.scalar(select(TranscriptSegment.speaker).where(TranscriptSegment.consult_id == c.id).order_by(TranscriptSegment.seq.desc()).limit(1))
         speaker, by = diarize.guess(text, prev), "guess"
     seg = TranscriptSegment(consult_id=c.id, seq=row.next_seq, speaker=speaker, text=text, source=source,
-                            lang=lang or speech.guess_language(text), engine=engine, speaker_by=by)
+                            lang=lang or speech.guess_language(text), engine=engine, speaker_by=by, voice=voice)
     row.next_seq += 1
     session.add(seg)
     await session.flush()
     return seg
+
+
+async def relabel_speakers(consult_id: uuid.UUID) -> int:
+    """Re-decide who spoke each microphone line from the voices heard so far (diarize.assign). Lines labelled by hand are left alone.
+    Returns how many lines changed. Never raises."""
+    try:
+        async with SessionLocal() as s:
+            c = await s.get(Consult, consult_id)
+            if c is None:
+                return 0
+            rows = (await s.scalars(select(TranscriptSegment).where(TranscriptSegment.consult_id == consult_id, TranscriptSegment.source == "audio")
+                                    .order_by(TranscriptSegment.seq))).all()
+            vp = await s.scalar(select(Voiceprint.embedding).where(Voiceprint.user_id == c.doctor_user_id))
+            got = diarize.assign([{"seq": r.seq, "text": r.text, "emb": r.voice, "by": r.speaker_by} for r in rows], vp)
+            changed = []
+            for r in rows:
+                new = got.get(r.seq)
+                if new and (r.speaker, r.speaker_by) != new and r.speaker_by not in ("manual", "typed"):
+                    r.speaker, r.speaker_by = new
+                    changed.append(r)
+            await s.commit()
+        for r in changed:
+            await publish_segment(c, r)
+        if changed:
+            await refresh_draft(consult_id)  # who said it decides what is an order
+        return len(changed)
+    except Exception:
+        log.exception("relabel_speakers failed")
+        return 0
 
 
 async def publish_segment(c: Consult, seg: TranscriptSegment) -> None:
@@ -72,10 +102,22 @@ async def publish_segment(c: Consult, seg: TranscriptSegment) -> None:
         "source": seg.source, "speaker_by": seg.speaker_by})
 
 
-async def transcript_lines(session: AsyncSession, consult_id: uuid.UUID) -> list[dict]:
+async def transcript_lines(session: AsyncSession, consult_id: uuid.UUID) -> tuple[list[dict], list[str]]:
+    """The transcript for the note reader: each line in English (Hindi tables first, then the translator) with the original kept.
+    Translations are saved on the line, so each line is translated once. Returns the lines and any notices for the screen."""
     rows = (await session.scalars(select(TranscriptSegment).where(TranscriptSegment.consult_id == consult_id)
                                   .order_by(TranscriptSegment.seq))).all()
-    return [{"seq": r.seq, "speaker": r.speaker, "text": r.text} for r in rows]
+    out, notices = [], set()
+    for r in rows:
+        en = r.text_en
+        if en is None:
+            en, how = await to_english(r.text, r.lang)
+            if how == "unavailable":
+                notices.add("translation_unavailable")  # not saved: it is tried again at the next refresh
+            else:
+                r.text_en = en
+        out.append({"seq": r.seq, "speaker": r.speaker, "text": en, "orig": r.text, "lang": r.lang})
+    return out, sorted(notices)
 
 
 # ---- audio ----
@@ -145,7 +187,8 @@ async def refresh_draft(consult_id: uuid.UUID, force: bool = False, final: bool 
             d = await s.scalar(select(ConsultDraft).where(ConsultDraft.consult_id == consult_id).with_for_update())
             if d is not None and d.status == "confirmed":
                 return d.data
-            machine = await extract_segments(await transcript_lines(s, consult_id), model=final or force)
+            lines, notices = await transcript_lines(s, consult_id)
+            machine = await extract_segments(lines, model=final or force, notices=notices)
             data = merge(d.data if d is not None else None, machine)  # the doctor's edits and removals survive a refresh
             if d is None:
                 d = ConsultDraft(consult_id=consult_id, data=data)

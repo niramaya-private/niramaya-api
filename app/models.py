@@ -269,7 +269,9 @@ class TranscriptSegment(Base):
     lang: Mapped[str | None] = mapped_column(String(5), nullable=True)
     source: Mapped[str] = mapped_column(String(8))  # audio | typed
     engine: Mapped[str | None] = mapped_column(String(10), nullable=True)
-    speaker_by: Mapped[str] = mapped_column(String(8), default="typed")  # typed | guess | manual
+    speaker_by: Mapped[str] = mapped_column(String(8), default="typed")  # typed | guess | cluster | voice | manual
+    text_en: Mapped[str | None] = mapped_column(Text, nullable=True)  # the line in English for the note reader (the original stays in text)
+    voice: Mapped[list | None] = mapped_column(JSON, nullable=True)  # speaker embedding of this clip, 256 numbers, never sent to a client
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -697,3 +699,13 @@ class PatientMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class Voiceprint(Base):
+    """A doctor's enrolled voice, 256 numbers made from a few seconds of speech with their consent. Not audio. The doctor can delete it."""
+    __tablename__ = "voiceprints"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+    embedding: Mapped[list] = mapped_column(JSON)
+    model: Mapped[str] = mapped_column(String(40), default="wespeaker-resnet34-lm")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

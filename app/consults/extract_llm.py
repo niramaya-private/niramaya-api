@@ -45,7 +45,7 @@ def _lines(item, valid: dict[int, dict], clinician_only: bool) -> list[int]:
 async def extract(segs: list[dict], rules: dict) -> dict:
     valid = {x["seq"]: x for x in segs if x["text"].strip()}
     who = {"doctor": "Doctor", "patient": "Patient"}
-    text = "\n".join(f"[{n}] {who.get(x['speaker'], 'Speaker')}: {x['text']}" for n, x in valid.items())
+    text = "\n".join(f"[{n}] {who.get(x['speaker'], 'Speaker')}: {x.get('orig') or x['text']}" for n, x in valid.items())  # the words as said
     res = await llm.chat([{"role": "user", "content": text}], system=SYSTEM)
     j = _json(res.text)
     src: dict[str, dict[str, list[int]]] = {k: {} for k in ("complaints", "history", "examination", "diagnosis", "advice", "tests", "medicines", "procedures", "follow_up")}
@@ -64,7 +64,7 @@ async def extract(segs: list[dict], rules: dict) -> dict:
             continue
         found = scan_text(name)
         d = found[0][0] if found else find_drug(name)
-        said = " ".join(valid[n]["text"] for n in ls).lower()
+        said = " ".join(f"{valid[n]['text']} {valid[n].get('orig') or ''}" for n in ls).lower()
         latin = any("a" <= ch <= "z" for ch in said)
         if latin and name.lower() not in said and not (d and any(x[0].generic == d.generic for x in scan_text(said))):
             continue  # the cited lines never say this medicine: the model made it up

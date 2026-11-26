@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.config import LANGUAGES
-from app.consults import draftmerge, finalize, live_audio, risk, service, wrapup
+from app.consults import draftmerge, finalize, live_audio, risk, service, voice_router, wrapup
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound
@@ -19,6 +19,7 @@ from app.models import CaseMemory, Consult, ConsultDraft, Patient, PatientMessag
 from app.patients.access import authorize
 
 router = APIRouter(prefix="/api/consults", tags=["consults"])
+router.include_router(voice_router.router)
 doctor = require_role("doctor")
 FOOD = Literal["after_food", "before_food", "with_food", "empty_stomach"]
 
@@ -241,6 +242,24 @@ async def confirm(consult_id: str, principal: Principal = Depends(doctor), sessi
               resource_type="consult", resource_id=str(c.id), patient_id=patient.id, ip=principal.ip)
     await session.commit()
     return ok(draft_dict(d))
+
+
+class ProcessIn(BaseModel):
+    model: bool = True   # false reads with the rules only (no language model call)
+
+
+@router.post("/{consult_id}/process")
+async def process(consult_id: str, body: ProcessIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """Read the conversation so far into notes and a prescription draft now. Waits for clips still being transcribed, then asks the
+    model once (when there is one) and falls back to the rules. Called on Pause, Tick, End and every 20 seconds while recording."""
+    c, _ = await _mine(session, principal, consult_id, "write")
+    await session.commit()
+    idle = await live_audio.wait_idle(c.id)
+    await service.refresh_draft(c.id, force=body.model)
+    d = await session.scalar(select(ConsultDraft).where(ConsultDraft.consult_id == c.id))
+    if d is not None:
+        await session.refresh(d)
+    return ok({"draft": draft_dict(d), "waited_for_audio": idle})
 
 
 @router.get("/{consult_id}/risk")

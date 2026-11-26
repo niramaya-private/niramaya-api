@@ -24,6 +24,11 @@ SYMPTOMS = {
     "body ache": ["body ache", "body pain", "बदन दर्द", "ശരീരവേദന"],
     "frequent urination": ["frequent urination", "passing urine often", "बार बार पेशाब"],
     "swelling": ["swelling", "सूजन", "വീക്കം"],
+    "piles": ["piles", "haemorrhoid", "hemorrhoid", "bawasir", "बवासीर"],
+    "constipation": ["constipation", "not able to pass stool", "कब्ज", "kabz"],
+    "diarrhoea": ["diarrhoea", "diarrhea", "loose motion", "loose stools", "दस्त"],
+    "cold": ["common cold", "runny nose", "blocked nose", "jukam", "जुकाम"],
+    "acidity": ["acidity", "heartburn", "acid reflux", "एसिडिटी", "अम्लता"],
 }
 DIAG = [re.compile(p, re.I) for p in (
     r"diagnos(?:is|ed)(?: is| with| as|:)?\s+([A-Za-z0-9 \-]{3,60}?)(?=[.,;\n]|$| and | with )",
@@ -31,10 +36,11 @@ DIAG = [re.compile(p, re.I) for p in (
     r"this (?:looks like|is|seems like)\s+([A-Za-z0-9 \-]{3,60}?)(?=[.,;\n]|$| and )",
     r"likely\s+([A-Za-z0-9 \-]{3,60}?)(?=[.,;\n]|$| and )",
     r"निदान[:\s]+([^\.\n,;]{3,60})",
+    r"\byou (?:have|are suffering from|seem to have|got) (?:a |an )?((?:viral|bacterial|acute|chronic|seasonal)?[A-Za-z \-]{3,40}?(?:fever|infection|flu|cold|piles|asthma|diabetes|hypertension|migraine|gastritis|typhoid|malaria|dengue|pneumonia|bronchitis|sinusitis|allergy|anaemia|anemia|arthritis|constipation|diarrhoea|diarrhea|acidity|ulcer|tonsillitis|pharyngitis|jaundice|hepatitis|thyroid))(?=[.,;\n]|$| and )",
 )]
 DOSE = re.compile(r"(\d+(?:\.\d+)?)\s*(mg|mcg|g|ml|iu|units?)\b", re.I)
 DURATION = re.compile(r"(?:for|x)\s*(\d+)\s*(day|days|week|weeks|month|months)\b|(\d+)\s*(day|days|week|weeks|month|months)\b", re.I)
-FOLLOW = re.compile(r"(?:review|follow[- ]?up|come back|see me)[^.]{0,30}?(?:after|in)\s+(\d+)\s*(day|days|week|weeks)", re.I)
+FOLLOW = re.compile(r"(?:review|follow[- ]?up|come back|see me)[^.]{0,30}?(?:after|in)\s+(\d+)\s*(day|days|week|weeks)|(?:for|in|after)\s+(\d+)\s*(day|days|week|weeks)\s+(?:and\s+)?(?:then\s+)?(?:come back|follow[- ]?up|review|see me)", re.I)
 STOP = re.compile(r"\b(stop|discontinue|do not take|no need of|avoid taking)\b", re.I)
 ADVICE = re.compile(r"\b(advise|advice|avoid|drink|rest|diet|exercise|walk|follow[- ]?up|review|come back|reduce|monitor|check)\b", re.I)
 FREQ = [
@@ -92,7 +98,7 @@ def extract_rules(text: str) -> dict:
                 break
         m = FOLLOW.search(s)
         if m:
-            follow = _days(int(m.group(1)), m.group(2))
+            follow = _days(int(m.group(1) or m.group(3)), m.group(2) or m.group(4))
         if TEST_WORD.search(s) and not scan_text(s):
             for name in find_tests(s):
                 if name.lower() not in [x.lower() for x in tests]:
@@ -249,19 +255,24 @@ def drop_unsupported(d: dict) -> dict:
     return d
 
 
-async def extract_segments(segs: list[dict], model: bool = True) -> dict:
+async def extract_segments(segs: list[dict], model: bool = True, notices: list[str] | None = None) -> dict:
     """model=False keeps live updates on the free rule reader. The language model runs when the visit ends or on request,
     so one consult is one call, not one per spoken line. Quota and failures fall back to the rules and say so."""
     rules = extract_rules_segments(segs)
+    rules["notices"] = list(notices or [])
     if not (model and any(x["text"].strip() for x in segs)):
         return rules
     from app.consults import extract_llm
     from app.providers.llm import LLMUnavailable, provider_name
     if provider_name() == "fake":
+        rules["notices"].append("model_not_configured")
         return rules
     try:
-        return await extract_llm.extract(segs, rules)
+        out = await extract_llm.extract(segs, rules)
+        out["notices"] = list(rules["notices"])
+        return out
     except LLMUnavailable as exc:
         log.warning("llm extraction failed (%s), using rules", exc.code)
         rules["engine"] = "rules (model quota used up)" if exc.code == "LLM_QUOTA" else "rules (model failed)"
+        rules["notices"].append("model_quota" if exc.code == "LLM_QUOTA" else "model_failed")
         return rules

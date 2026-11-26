@@ -10,7 +10,7 @@ import logging
 import re
 from collections.abc import AsyncIterator
 
-from app.agents import routing, tools_doctor, tools_extra  # noqa: F401  (importing registers the tools)
+from app.agents import routing, smalltalk, tools_doctor, tools_extra  # noqa: F401  (importing registers the tools)
 from app.agents.chat import DISCLAIMER, TRY_DOCTOR, UNSAFE_WORD, run_tool
 from app.agents.toolkit import REGISTRY, Ctx, Fact, ToolResult
 from app.core.errors import AppError
@@ -192,9 +192,25 @@ async def _translate_safe(text: str, lang: str) -> tuple[str, bool]:
     return " ".join(parts), did_any
 
 
+async def _small_talk(q: str, kind: str, lang: str | None) -> dict:
+    """A friendly reply with no citations. State stays answered with small_talk true so no client shows a refusal or a source list."""
+    st = smalltalk.style(q, lang)
+    text, out_lang = smalltalk.reply(kind, st), st if st in ("en", "hinglish", "hi") else "en"
+    if st not in ("en", "hinglish", "hi") and st in speech.SARVAM_CODES:
+        text, did = await _translate_safe(text, st)
+        out_lang = st if did else "en"
+    return {"type": "answer", "answer": text, "sources": [], "state": "answered", "small_talk": True, "intent": kind, "confirm": None, "steps": [], "disclaimer": DISCLAIMER,
+            "provider": "none", "tool_calls": [], "notes": [], "answer_language": out_lang}
+
+
 async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
     """The event stream of one doctor turn. Raises AppError only before the first event (the router turns it into an envelope or an error event)."""
     q = re.sub(r"[\x00-\x1f\x7f]+", " ", body.message).strip()[:500]  # the doctor is the principal: their own words are not sanitised, record text is
+    kind = smalltalk.classify(q)
+    if kind:  # the intent gate: small talk never reaches the tools, the knowledge base or the model, and carries no sources
+        yield {"type": "step", "name": "intent", "detail": f"small talk ({kind}), no lookup"}
+        yield await _small_talk(q, kind, getattr(body, "language", None))
+        return
     r = Run(ctx)
     r.problem = None
     provider = llm.provider_name()

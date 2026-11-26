@@ -3,6 +3,7 @@ import re
 
 from sqlalchemy import select
 
+from app.agents.smalltalk import FILLER
 from app.agents.toolkit import Ctx
 from app.agents.tools_doctor import granted
 from app.clinical.vitals import SPEC
@@ -105,8 +106,9 @@ async def doctor_plan(ctx: Ctx, message: str, patient_id: str | None, consult_id
     if has(q, ["waiting", "pending", "unreviewed", "to review", "results"]):
         plan.append(("results_waiting", {}))
     if not plan and (has(q, ["find", "search", "who", "patient", "patients", "list"]) or not wants_patient):
-        words = [w for w in re.findall(r"[a-z]{3,}", q) if w not in ("find", "search", "who", "patient", "patients", "list", "the", "for", "show", "give", "all", "has", "have", "can", "you")]
-        plan.append(("patient_search", {"query": " ".join(words)[:80]}))
+        words = [w for w in re.findall(r"[a-z]{3,}", q) if w not in ("find", "search", "who", "patient", "patients", "list", "the", "for", "show", "give", "all", "has", "have", "can", "you") and w not in FILLER]
+        if words:
+            plan.append(("patient_search", {"query": " ".join(words)[:80]}))
     return plan[:MAX_TOOLS], None
 
 

@@ -6,13 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import CaseMemory, KbEntry
+from app.agents.smalltalk import FILLER
 from app.providers import embed
 from app.rag.pipeline import content
 
 log = logging.getLogger("niramaya.kb")
 MIN_SCORE = 0.3
+STRONG_SIM = 0.45
 # Words that appear in many questions and rules without saying what they are about. They never count as a match on their own.
-GENERIC = {"before", "after", "with", "have", "what", "did", "how", "about", "treated", "treat", "prescribe", "prescribed", "protocol", "patient", "patients", "previous", "previously", "earlier", "ever", "when", "which", "should", "would", "could", "need", "give", "does", "doctor", "problem", "diagnosis", "diagnosed", "medicines", "medicine", "advice", "unknown", "age", "after", "about", "years", "year"}
+GENERIC = {"before", "after", "with", "have", "what", "did", "how", "about", "treated", "treat", "prescribe", "prescribed", "protocol", "patient", "patients", "previous", "previously", "earlier", "ever", "when", "which", "should", "would", "could", "need", "give", "does", "doctor", "problem", "diagnosis", "diagnosed", "medicines", "medicine", "advice", "unknown", "age", "after", "about", "years", "year"} | FILLER
 
 
 async def embed_one(text: str) -> list[float] | None:
@@ -39,10 +41,15 @@ async def search(session: AsyncSession, model, doctor_id: uuid.UUID, query: str,
             rows[r.id] = (r, 1 - float(dist))
     for r in (await session.scalars(select(model).where(*cond, model.embedding.is_(None)).limit(60))).all():
         rows[r.id] = (r, 0.0)
+    meaningful = qt - GENERIC
+    if not meaningful:
+        return []
     scored = []
     for r, sim in rows.values():
         text = (r.title + " " + r.body) if model is KbEntry else r.text
-        shared = len((qt - GENERIC) & (content(text) - GENERIC))
-        if shared > 0:
+        overlap = meaningful & (content(text) - GENERIC)
+        shared = len(overlap)
+        # One shared word is enough only when the question is about that one thing, or the embedding agrees. A stray word is not a match.
+        if shared >= 2 or (shared == 1 and (len(meaningful) == 1 or sim >= STRONG_SIM)):
             scored.append((r, 0.5 * max(sim, 0.0) + 0.5 * min(1.0, shared / 2)))
     return [(r, s) for r, s in sorted(scored, key=lambda x: -x[1]) if s >= MIN_SCORE][:limit]

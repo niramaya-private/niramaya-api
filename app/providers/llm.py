@@ -115,7 +115,7 @@ def _clean_schema(sch):
         if "anyOf" in sch:
             non_null = [x for x in sch["anyOf"] if x.get("type") != "null"]
             return _clean_schema(non_null[0]) if non_null else {"type": "string"}
-        return {k: _clean_schema(v) for k, v in sch.items() if k not in ("title", "default", "additionalProperties", "$defs", "maxLength", "minLength", "maxItems", "minItems", "minimum", "maximum")}
+        return {k: ({n: _clean_schema(x) for n, x in v.items()} if k == "properties" else _clean_schema(v)) for k, v in sch.items() if k not in ("title", "default", "additionalProperties", "$defs", "maxLength", "minLength", "maxItems", "minItems", "minimum", "maximum")}
     if isinstance(sch, list):
         return [_clean_schema(x) for x in sch]
     return sch

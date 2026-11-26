@@ -205,7 +205,7 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
         state = "confirm"
     elif not sources and not any(f for _, f in r.facts):
         state = "refused"
-        why = getattr(r, "problem", None) or ("Nothing was found for that in your knowledge, your earlier consults or the records you can see." if not r.notes else "")
+        why = getattr(r, "problem", None) or "Nothing was found for that in your knowledge base, your earlier consults or the records you can see."
         answer = " ".join(x for x in (why, answer.strip(), TRY_DOCTOR) if x)
         out["refusal_code"] = "NO_EVIDENCE" if not any(c.get("code") for c in r.calls) else next(c["code"] for c in r.calls if c.get("code"))
         sources = []

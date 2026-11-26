@@ -1,4 +1,5 @@
-"""Admin sign in: one time code, then an authenticator app code. Only this path issues a token the admin routes accept."""
+"""Admin sign in. Enrolled admins: email, then the authenticator code. First time: email, emailed code, QR, confirm a code.
+Only this path issues a token the admin routes accept."""
 import time
 import uuid
 from datetime import timedelta
@@ -22,8 +23,11 @@ from app.db import get_session, utcnow
 from app.models import User
 
 router = APIRouter(prefix="/api/admin/auth", tags=["admin-auth"])
-_fails: dict[str, list[float]] = {}  # user id -> recent failed authenticator codes (one API process)
+_fails: dict[str, list[float]] = {}  # user id, "id:<identifier>" or "ip:<ip>" -> recent failures (one API process)
 MAX_FAILS, WINDOW_S = 5, 600
+MAX_IP_FAILS, MAX_START = 20, 40  # wrong codes per IP, and /start calls per IP, per window
+_DUMMY_SECRET = totp.new_secret()  # burned on unknown accounts so the code check takes about as long
+_MAX_KEYS = 20000
 
 
 class OtpIn(BaseModel):
@@ -35,14 +39,47 @@ class LoginIn(OtpIn):
 
 
 class MfaIn(BaseModel):
-    challenge_token: str = Field(min_length=20, max_length=1200)
+    challenge_token: str | None = Field(default=None, min_length=20, max_length=1200)
+    identifier: str | None = Field(default=None, min_length=3, max_length=160)
     code: str = Field(min_length=6, max_length=8)
+
+
+def _recent(key: str, now: float) -> list[float]:
+    recent = [t for t in _fails.get(key, []) if now - t < WINDOW_S]
+    if not recent:
+        _fails.pop(key, None)
+    return recent
+
+
+def _hit(key: str, now: float) -> None:
+    if len(_fails) > _MAX_KEYS:  # unknown identifiers must not grow memory without bound
+        for k in [k for k, v in _fails.items() if not v or now - v[-1] >= WINDOW_S]:
+            del _fails[k]
+    _fails[key] = _recent(key, now) + [now]
+
+
+def _locked(keys: list[tuple[str, int]], now: float) -> None:
+    for key, limit in keys:
+        recent = _recent(key, now)
+        if len(recent) >= limit:
+            raise RateLimited("MFA_LOCKED", "Too many wrong codes. Wait ten minutes and sign in again.", int(WINDOW_S - (now - recent[0])))
 
 
 async def _admin(session: AsyncSession, raw: str) -> User | None:
     _, ident = normalize_identifier(raw)
     u = await session.scalar(select(User).where(User.identifier == ident))
     return u if u is not None and u.role == "admin" else None
+
+
+@router.post("/start")
+async def start(body: OtpIn, request: Request, session: AsyncSession = Depends(get_session)):
+    """First screen. `verify` (ask for the authenticator code) for every address except an enabled admin with no authenticator,
+    which gets `code` (email code, then enrolment). Unknown and non admin addresses look enrolled and fail at the code check."""
+    ip, now = client_ip(request), time.time()
+    _locked([(f"start:{ip}", MAX_START)], now)
+    _hit(f"start:{ip}", now)
+    u = await _admin(session, body.identifier)
+    return ok({"step": "code" if u is not None and not u.disabled and not u.totp_secret_enc else "verify"})
 
 
 @router.post("/otp")
@@ -81,36 +118,65 @@ async def login(body: LoginIn, request: Request, session: AsyncSession = Depends
 
 @router.post("/mfa")
 async def mfa(body: MfaIn, request: Request, session: AsyncSession = Depends(get_session)):
+    """Second step. With a challenge token (after the emailed code): confirms enrolment or verifies. With an identifier and no
+    token: only for an admin that already has an authenticator. Everything else fails with the same generic error."""
     ip = client_ip(request)
-    try:
-        claims = jwt.decode(body.challenge_token, get_settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub", "typ"]})
-    except jwt.PyJWTError:
+    direct = body.challenge_token is None
+    if direct and body.identifier is None:
         raise Unauthorized("CHALLENGE_INVALID", "That sign in step expired. Start again.")
-    if claims.get("typ") != "mfa":
-        raise Unauthorized("CHALLENGE_INVALID", "That sign in step expired. Start again.")
-    u = await session.get(User, uuid.UUID(claims["sub"]), with_for_update=True)
-    if u is None or u.role != "admin" or u.disabled:
-        raise Forbidden("FORBIDDEN", "This account cannot use the admin console.")
-    key, now = str(u.id), time.time()
-    recent = [t for t in _fails.get(key, []) if now - t < WINDOW_S]
-    if len(recent) >= MAX_FAILS:
-        raise RateLimited("MFA_LOCKED", "Too many wrong codes. Wait ten minutes and sign in again.", int(WINDOW_S - (now - recent[0])))
-    enrolling = not u.totp_secret_enc
-    enc = u.totp_pending_enc if enrolling else u.totp_secret_enc
-    secret = crypto.decrypt(enc) if enc else None
-    if secret is None:
-        raise Unauthorized("CHALLENGE_INVALID", "That sign in step expired. Start again.")
+    now = time.time()
+    if direct:
+        _, ident = normalize_identifier(body.identifier)
+        keys = [(f"id:{ident}", MAX_FAILS), (f"ip:{ip}", MAX_IP_FAILS)]
+        _locked(keys, now)  # applies to unknown identifiers too
+        u = await _admin(session, ident)
+        if u is not None:
+            u = await session.get(User, u.id, with_for_update=True)
+        secret = crypto.decrypt(u.totp_secret_enc) if u is not None and not u.disabled and u.totp_secret_enc else None
+        enrolling = False
+        if secret is None:  # unknown, not an admin, disabled or not enrolled: burn the same work, then fail like a wrong code
+            totp.verify(_DUMMY_SECRET, body.code, None)
+            for k, _ in keys:
+                _hit(k, now)
+            add_audit(session, "admin.login.mfa", "deny", ip=ip, details={"identifier": mask(body.identifier), "reason": "not_enrolled_admin"})
+            await session.commit()
+            raise Unauthorized("MFA_INVALID", "That authenticator code is not right, or was already used. Wait for the next one.")
+        key = str(u.id)
+        keys.append((key, MAX_FAILS))
+        _locked(keys, now)
+        enc = u.totp_secret_enc
+    else:
+        try:
+            claims = jwt.decode(body.challenge_token, get_settings().jwt_secret, algorithms=["HS256"], options={"require": ["exp", "sub", "typ"]})
+        except jwt.PyJWTError:
+            raise Unauthorized("CHALLENGE_INVALID", "That sign in step expired. Start again.")
+        if claims.get("typ") != "mfa":
+            raise Unauthorized("CHALLENGE_INVALID", "That sign in step expired. Start again.")
+        u = await session.get(User, uuid.UUID(claims["sub"]), with_for_update=True)
+        if u is None or u.role != "admin" or u.disabled:
+            raise Forbidden("FORBIDDEN", "This account cannot use the admin console.")
+        key = str(u.id)
+        keys = [(key, MAX_FAILS), (f"ip:{ip}", MAX_IP_FAILS)]
+        _locked(keys, now)
+        enrolling = not u.totp_secret_enc
+        enc = u.totp_pending_enc if enrolling else u.totp_secret_enc
+        secret = crypto.decrypt(enc) if enc else None
+        if secret is None:
+            raise Unauthorized("CHALLENGE_INVALID", "That sign in step expired. Start again.")
     matched = totp.verify(secret, body.code, u.totp_last_step)
     if matched is None:
-        _fails[key] = recent + [now]
+        for k, _ in keys:
+            _hit(k, now)
         add_audit(session, "admin.login.mfa", "deny", actor_user_id=u.id, actor_role="admin", ip=ip)
         await session.commit()
         raise Unauthorized("MFA_INVALID", "That authenticator code is not right, or was already used. Wait for the next one.")
-    _fails.pop(key, None)
+    for k, _ in keys:
+        if not k.startswith("ip:"):
+            _fails.pop(k, None)
     if enrolling:
         u.totp_secret_enc, u.totp_pending_enc = enc, None
     u.totp_last_step = matched
     tokens = await auth._issue(session, u, uuid.uuid4(), mfa=True)
-    add_audit(session, "admin.login", "allow", actor_user_id=u.id, actor_role="admin", ip=ip, details={"enrolled": enrolling})
+    add_audit(session, "admin.login", "allow", actor_user_id=u.id, actor_role="admin", ip=ip, details={"enrolled": enrolling, "direct": direct})
     await session.commit()
     return ok(tokens)

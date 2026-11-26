@@ -14,7 +14,8 @@ from app.db import Base, SessionLocal, init_db
 KEEP = {"drug_brands", "drug_pairs", "drug_imports", "drug_ingredients"}
 
 
-async def main() -> None:
+async def wipe() -> tuple[int, int]:
+    """Empties everything except the drug reference tables and recreates the 15 team accounts. Returns (tables emptied, accounts made)."""
     await init_db()
     tables = [t.name for t in Base.metadata.sorted_tables if t.name not in KEEP]
     async with SessionLocal() as s:
@@ -27,8 +28,13 @@ async def main() -> None:
             await g.run("MATCH (p:Patient) DETACH DELETE p")
     except Exception as exc:
         print("graph not cleared:", type(exc).__name__)
+    return len(tables), made
+
+
+async def main() -> None:
+    tables, made = await wipe()
     await graph.close()
-    print(f"reset done: {len(tables)} tables emptied, {made} accounts created")
+    print(f"reset done: {tables} tables emptied, {made} accounts created")
 
 
 if __name__ == "__main__":

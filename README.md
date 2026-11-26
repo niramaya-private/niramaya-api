@@ -16,6 +16,9 @@ API at http://localhost:8000/api, docs at http://localhost:8000/api/docs. Everyt
 Seeded logins (request a code at `/api/auth/otp/request`, the code is returned as `dev_code` while `OTP_RETURN_CODE=true`):
 `doctor@niramaya.demo`, `admin@niramaya.demo`, `desk@niramaya.demo`, `ravi.kumar@niramaya.demo`.
 
+## Agent harness and language model
+`POST /api/agent/run` streams `step`, `answer` and `done` events. The model comes from `LLM_PROVIDER` (auto, openrouter, gemini, fake): `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`, else `GEMINI_API_KEY`, else the offline planner, which still searches the knowledge base and case memories. A quota or network failure falls back to the offline planner with a note. Browser microphone clips (webm, ogg, wav) go to `POST /api/consults/{id}/audio?seq=n` and need ffmpeg, which the image installs. Recording needs the patient's `record` scope.
+
 ## Checking your work
 There are no test suites in this repo on purpose. Run the stack, then exercise the feature for real: curl against `http://localhost:8000/api`, the browser for the web app, the device simulator in niramaya-firmware for the desk device. `docker compose exec -T api python -m scripts.seed_demo` creates the demo story and prints a device id, secret and QR.
 

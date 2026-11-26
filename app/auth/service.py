@@ -132,7 +132,7 @@ async def check_otp(session: AsyncSession, raw_identifier: str, code: str, ip: s
         await session.commit()
         raise Forbidden("ACCOUNT_DISABLED", "This account is disabled.")
     if user.role == "patient":
-        await session.execute(pg_insert(Patient).values(id=uuid.uuid4(), user_id=user.id, created_at=now)
+        await session.execute(pg_insert(Patient).values(id=uuid.uuid4(), user_id=user.id, created_at=now, onboarding_done=False)
                               .on_conflict_do_nothing(index_elements=["user_id"]))
     return user
 

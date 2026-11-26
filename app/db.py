@@ -29,6 +29,13 @@ MIGRATIONS = [
     "ALTER TABLE consults ADD COLUMN IF NOT EXISTS planned_procedure_id VARCHAR(40)",
     "ALTER TABLE consults ADD COLUMN IF NOT EXISTS body_area JSON",
     "ALTER TABLE consults ADD COLUMN IF NOT EXISTS plan_confirmed BOOLEAN DEFAULT FALSE",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS height_cm DOUBLE PRECISION",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS weight_kg DOUBLE PRECISION",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS avatar_seed VARCHAR(24)",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS health_prompted_at TIMESTAMPTZ",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS notifications_prompted_at TIMESTAMPTZ",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS onboarding_done BOOLEAN NOT NULL DEFAULT TRUE",
+    "ALTER TABLE patients ALTER COLUMN sex TYPE VARCHAR(16)",
     "CREATE SEQUENCE IF NOT EXISTS prescription_number_seq",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_slot ON appointments (doctor_user_id, starts_at) WHERE status <> 'cancelled'",
 ]

@@ -2,7 +2,7 @@
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Integer, String, Uuid
+from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base, utcnow
@@ -31,6 +31,14 @@ class Patient(Base):
     sex: Mapped[str | None] = mapped_column(String(10), nullable=True)
     blood_group: Mapped[str | None] = mapped_column(String(5), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    # Self reported body figures and the sign up flow (spec 0025). Missing means Unknown, never a default.
+    height_cm: Mapped[float | None] = mapped_column(Float, nullable=True)
+    weight_kg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    avatar_seed: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    health_prompted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notifications_prompted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # False only for accounts created by the sign up flow that have not finished it. Every older row is true.
+    onboarding_done: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
 
 class OtpCode(Base):

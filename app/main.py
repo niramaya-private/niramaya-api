@@ -15,6 +15,7 @@ from app.db import engine, init_db
 from app.health.router import router as health_router
 from app.me.router import router as me_router
 from app.version import VERSION
+from app.patients.profile import router as profile_router
 from app.patients.router import router as patients_router
 from app.patients.graph_router import router as graph_router
 from app.clinical import allergies, conditions, medications, vitals
@@ -101,7 +102,7 @@ app = FastAPI(title="Niramaya API", version=VERSION, lifespan=lifespan,
 app.add_middleware(DeviceBodyMiddleware)
 app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
-for r in (health_router, auth_router, me_router, audit_router, patients_router, graph_router, allergies.router,
+for r in (health_router, auth_router, me_router, audit_router, profile_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
           hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, voice_router, roster_router, messages_router):
     app.include_router(r)

@@ -639,3 +639,51 @@ class AgentAction(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     undo_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Phase 18: knowledge base, case memory, messages ----
+class KbEntry(Base):
+    """A rule, protocol or note the doctor wrote. The doctor's own text: context for the agent, never evidence about a patient."""
+    __tablename__ = "kb_entries"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    doctor_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(160))
+    body: Mapped[str] = mapped_column(Text)
+    kind: Mapped[str] = mapped_column(String(10), default="note")  # rule | protocol | note
+    tags: Mapped[list] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    embedding: Mapped[list | None] = mapped_column(Vector(EMBED_DIM), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CaseMemory(Base):
+    """A de-identified record of a finished consult. patient_id is kept only so an erasure request can delete the row."""
+    __tablename__ = "case_memories"
+    __table_args__ = (UniqueConstraint("consult_id", name="uq_case_consult"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    doctor_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    patient_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), nullable=True, index=True)
+    consult_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    summary: Mapped[dict] = mapped_column(JSON, default=dict)  # {problem, diagnosis, medicines, advice, follow_up}
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list | None] = mapped_column(Vector(EMBED_DIM), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PatientMessage(Base):
+    """An update from a doctor in the patient's in app inbox. Sending is a record only: no push, no email, no Telegram."""
+    __tablename__ = "patient_messages"
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    patient_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("patients.id", ondelete="CASCADE"), index=True)
+    doctor_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    consult_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    title: Mapped[str] = mapped_column(String(120))
+    body: Mapped[str] = mapped_column(String(1000))
+    kind: Mapped[str] = mapped_column(String(10), default="note")  # note | reminder | followup
+    status: Mapped[str] = mapped_column(String(6), default="draft", index=True)  # draft | sent | read
+    agent_assisted: Mapped[bool] = mapped_column(Boolean, default=False)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

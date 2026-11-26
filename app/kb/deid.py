@@ -12,8 +12,8 @@ _DMON = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({MON})\.?,?(?:\s+(\d{{4}}
 _MOND = re.compile(rf"\b({MON})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(\d{{4}}))?\b", re.I)
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _UUID = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
-_PHONE = re.compile(r"(?<![\w])(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{3,5}\)?[\s-]?)\d{3,5}[\s-]?\d{3,5}(?![\w])")
-_ID = re.compile(r"\b(?=[A-Za-z0-9-]*\d)(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]{5,}\b|\b\d{6,}\b")
+_PHONE = re.compile(r"(?<![\w])\+?\d[\d\s().-]{6,}\d(?![\w])")
+_ID = re.compile(r"\b(?=[A-Za-z0-9-]*\d{3})(?=[A-Za-z0-9-]*[A-Za-z])[A-Za-z0-9-]{5,}\b|\b\d{6,}\b")
 _TITLE = re.compile(r"\b(Dr|Doctor|Prof)\.?\s+[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+)?")
 _HONOR = re.compile(r"\b(Mr|Mrs|Ms|Miss|Shri|Smt|Sri)\.?\s+[A-Z][\w'-]+(?:\s+[A-Z][\w'-]+)?")
 _UNIT_ID = re.compile(r"^\d+(?:mg|mcg|ml|g|kg|iu|mmhg|mg/dl|%)$", re.I)
@@ -21,6 +21,8 @@ _UNIT_ID = re.compile(r"^\d+(?:mg|mcg|ml|g|kg|iu|mmhg|mg/dl|%)$", re.I)
 
 def _rel(d: date, ref: date) -> str:
     n = (d - ref).days
+    if abs(n) > 730:  # far from the visit it is most likely a birth date, which is not kept in any form
+        return "[date removed]"
     if n == 0:
         return "on the day of the visit"
     unit, k = ("day", abs(n)) if abs(n) < 14 else (("week", round(abs(n) / 7)) if abs(n) < 60 else ("month", max(1, round(abs(n) / 30))))
@@ -65,7 +67,8 @@ def deidentify(text: str, names: list[str | None], ref: datetime | date | None =
     t = _HONOR.sub("the patient", t)
     for full in names:
         for part in sorted({w for w in re.split(r"\s+", (full or "").strip()) if len(w) >= 2}, key=len, reverse=True):
-            t = re.sub(rf"(?<!\w){re.escape(part)}(?:'s)?(?!\w)", "the patient", t, flags=re.I)
-    t = _PHONE.sub(lambda m: m[0] if len(re.sub(r"\D", "", m[0])) < 7 else "[phone removed]", t)
+            t = re.sub(rf"(?<!\w){re.escape(part)}('s)?(?!\w)", lambda m: "the patient" + (m[1] or ""), t, flags=re.I)
     t = _ID.sub(lambda m: m[0] if _UNIT_ID.match(m[0]) else "[id removed]", t)
-    return re.sub(r"(the patient)(\s+the patient)+", r"\1", re.sub(r"\s+", " ", t)).strip()
+    t = _PHONE.sub(lambda m: m[0] if len(re.sub(r"\D", "", m[0])) < 8 else "[phone removed]", t)
+    t = re.sub(r"\b(?:Patient|Mr|Mrs|Ms)\s+(the patient)", r"\1", re.sub(r"\s+", " ", t))
+    return re.sub(r"(the patient)(\s+the patient)+", r"\1", t).strip()

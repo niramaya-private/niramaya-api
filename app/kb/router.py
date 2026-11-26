@@ -133,3 +133,64 @@ async def delete_case(case_id: str, principal: Principal = Depends(doctor), sess
     _audit(session, principal, "kb.case_delete", case_id)
     await session.commit()
     return ok({"deleted": True})
+
+
+# ── describe a rule in plain words: a structured draft, never saved here ─────────────────────────────────────────────
+STOP = set("the and for with that this from have has had not are was were will would should could when then than into over after before about your their there which what who while also only any all but can may must one two three four five days day patient patients doctor take give order check review".split())
+
+
+class DraftIn(BaseModel):
+    text: str = Field(min_length=10, max_length=2000)
+
+    @field_validator("text")
+    @classmethod
+    def _t(cls, v):
+        v = " ".join(v.split())
+        if len(v) < 10:
+            raise ValueError("write a little more")
+        return v
+
+
+def _rule_draft(text: str) -> dict:
+    """Deterministic offline reader: a title from the first clause, a kind from the wording, tags from the commonest long words."""
+    import re
+    from collections import Counter
+
+    first = re.split(r"(?<=[.!?])\s|;\s|\n", text, maxsplit=1)[0].strip().rstrip(".")
+    title = first if len(first) <= 70 else first[:67].rsplit(" ", 1)[0] + "..."
+    title = title[:1].upper() + title[1:]
+    low = text.lower()
+    kind = "protocol" if re.search(r"\b(protocol|steps?|first|then|always|every visit|checklist)\b", low) else ("rule" if re.match(r"\s*(if|when|whenever|for)\b", low) else "note")
+    words = [w for w in re.findall(r"[a-z][a-z\-]{4,}", low) if w not in STOP]
+    tags = [w for w, _ in Counter(words).most_common(4)]
+    m = re.match(r"\s*((?:if|when|whenever|for)\b.{4,120}?)(?:,|:|;|\.\s|\.$)", text, flags=re.I)
+    return {"title": title, "body": text, "kind": kind, "tags": _tags(tags), "applies_when": (m.group(1).strip() if m else None)}
+
+
+@router.post("/draft")
+async def draft_rule(body: DraftIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+    """Turns a plain sentence or two into a structured rule draft (title, body, kind, tags, when it applies). Nothing is saved:
+    the doctor edits it and saves through POST /api/kb. Uses the language model when one is configured, else the offline reader."""
+    import json
+
+    from app.providers.llm import LLMUnavailable, chat, provider_name
+
+    engine, d = "rules", _rule_draft(body.text)
+    if provider_name() != "fake":
+        system = ("You turn a doctor's plain words into a clinic rule. Reply with one JSON object only: "
+                  '{"title": short, "body": the rule as the doctor said it, tidied, "kind": "rule"|"protocol"|"note", '
+                  '"tags": up to 5 lowercase words, "applies_when": a short phrase or null}. Keep medicine names, doses and numbers exactly. Add nothing the doctor did not say.')
+        try:
+            r = await chat([{"role": "user", "content": body.text}], system=system)
+            raw = r.text.strip().strip("`")
+            raw = raw[raw.index("{"): raw.rindex("}") + 1]
+            j = json.loads(raw)
+            kind = j.get("kind") if j.get("kind") in ("rule", "protocol", "note") else d["kind"]
+            d = {"title": str(j.get("title") or d["title"])[:160], "body": str(j.get("body") or body.text)[:4000], "kind": kind,
+                 "tags": _tags([str(x) for x in (j.get("tags") or [])]) or d["tags"], "applies_when": (str(j["applies_when"])[:160] if j.get("applies_when") else d["applies_when"])}
+            engine = "model"
+        except (LLMUnavailable, ValueError, KeyError):
+            engine = "rules"
+    add_audit(session, "kb.draft", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="kb_entry", ip=principal.ip, details={"engine": engine, "chars": len(body.text)})
+    await session.commit()
+    return ok({"draft": d, "engine": engine, "state": "draft"})

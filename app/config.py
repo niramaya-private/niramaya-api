@@ -39,7 +39,14 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-2.5-flash"
     llm_provider: str = "auto"  # auto (OpenRouter, then Gemini, then offline), openrouter, gemini or fake
     openrouter_api_key: str = ""
-    openrouter_model: str = "google/gemini-2.5-flash"
+    openrouter_model: str = "google/gemini-2.5-flash"  # any OpenRouter model id, free or paid; it must support tool calling for the tool loop
+    llm_timeout_s: float = 30.0  # read timeout of one model call
+    llm_cache_s: int = 120  # identical model calls inside this window are answered from memory (0 turns it off)
+    agent_log_days: int = 365  # how long the agent interaction log keeps rows (0 keeps them forever)
+
+    bot_api_key: str = ""  # shared secret of the Telegram bot service. Empty turns the /api/bot routes off
+    telegram_bot_username: str = ""  # used only to build the t.me link shown with a link code
+    telegram_link_days: int = 90  # a link ends this many days after it was last used
 
     consult_stale_hours: int = 8  # a consult left open this long is closed automatically (0 turns it off)
     access_ttl_min: int = 15

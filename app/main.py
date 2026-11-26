@@ -38,6 +38,7 @@ from app.procedures.router import router as procedures_router
 from app.drugs.router import router as drugs_router
 from app.hardware.router import router as hw_router
 from app.rag.router import router as rag_router
+from app.telegram.router import bot as tg_bot_router, me as tg_me_router
 from app.prescriptions.router import router as rx_router
 from app.realtime.router import router as ws_router
 from app.kb.router import router as kb_router
@@ -104,5 +105,5 @@ app.add_middleware(RequestContextMiddleware)
 install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, profile_router, patients_router, graph_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
-          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, voice_router, roster_router, messages_router):
+          hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, voice_router, roster_router, messages_router, tg_bot_router, tg_me_router):
     app.include_router(r)

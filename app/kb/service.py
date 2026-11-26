@@ -12,7 +12,7 @@ from app.rag.pipeline import content
 log = logging.getLogger("niramaya.kb")
 MIN_SCORE = 0.3
 # Words that appear in many questions and rules without saying what they are about. They never count as a match on their own.
-GENERIC = {"before", "after", "with", "have", "what", "did", "how", "about", "treated", "treat", "prescribe", "prescribed", "protocol", "patient", "patients", "previous", "previously", "earlier", "ever", "when", "which", "should", "would", "could", "need", "give", "does", "doctor"}
+GENERIC = {"before", "after", "with", "have", "what", "did", "how", "about", "treated", "treat", "prescribe", "prescribed", "protocol", "patient", "patients", "previous", "previously", "earlier", "ever", "when", "which", "should", "would", "could", "need", "give", "does", "doctor", "problem", "diagnosis", "diagnosed", "medicines", "medicine", "advice", "unknown", "age", "after", "about", "years", "year"}
 
 
 async def embed_one(text: str) -> list[float] | None:

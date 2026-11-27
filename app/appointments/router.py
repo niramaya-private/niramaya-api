@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.service import slots_for
+from app.appointments.rules import check_slot
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.core.deps import Principal, current_principal, require_role
@@ -52,7 +53,7 @@ async def doctors(principal: Principal = Depends(current_principal), session: As
 
 
 @router.get("/doctors/{doctor_id}/slots")
-async def slots(doctor_id: str, day: date = Query(..., alias="date"), principal: Principal = Depends(current_principal),
+async def slots(doctor_id: str, day: date = Query(..., alias="date"), available_only: bool = Query(False), principal: Principal = Depends(current_principal),
                 session: AsyncSession = Depends(get_session)):
     d = await _doctor(session, doctor_id)
     today = datetime.now(TZ).date()
@@ -63,7 +64,8 @@ async def slots(doctor_id: str, day: date = Query(..., alias="date"), principal:
         Appointment.starts_at >= datetime.combine(day, time.min, tzinfo=TZ),
         Appointment.starts_at < datetime.combine(day + timedelta(days=1), time.min, tzinfo=TZ)))).all()}
     now = datetime.now(TZ)
-    return ok([{"starts_at": s, "available": s > now and s not in taken} for s in await slots_for(session, d.id, day)], {"doctor": d.name})
+    out = [{"starts_at": s, "available": s > now and s not in taken} for s in await slots_for(session, d.id, day)]
+    return ok([x for x in out if x["available"]] if available_only else out, {"doctor": d.name})
 
 
 class BookIn(BaseModel):
@@ -73,30 +75,24 @@ class BookIn(BaseModel):
 
 
 def appt(a: Appointment, **extra) -> dict:
-    return {"id": a.id, "doctor_id": a.doctor_user_id, "starts_at": a.starts_at, "status": a.status, "reason": a.reason, **extra}
+    return {"id": a.id, "doctor_id": a.doctor_user_id, "starts_at": a.starts_at, "status": a.status, "reason": a.reason,
+            "confirmation": a.confirmation, "confirmation_key": f"care.appointment.confirmation.{a.confirmation}",
+            "decline_note": a.decline_note, "rescheduled_from": a.rescheduled_from, **extra}
 
 
 @router.post("/appointments", status_code=201)
 async def book(body: BookIn, principal: Principal = Depends(require_role("patient")), session: AsyncSession = Depends(get_session)):
-    if body.starts_at.tzinfo is None:
-        raise ValidationError("TIMEZONE_REQUIRED", "starts_at needs a timezone offset, e.g. +05:30.")
+    patient = await authorize(session, principal, "me", "write", "appointments")
     d = await _doctor(session, body.doctor_id)
-    when = body.starts_at.astimezone(TZ)
+    when = await check_slot(session, d, body.starts_at)
     now = datetime.now(TZ)
-    if when not in await slots_for(session, d.id, when.date()):
-        raise ValidationError("SLOT_INVALID", "That is not a bookable time. Choose one of the times shown for this doctor.")
-    if when <= now:
-        raise ValidationError("SLOT_IN_PAST", "That time has already passed.")
-    if when.date() > now.date() + timedelta(days=HORIZON_DAYS):
-        raise ValidationError("DATE_OUT_OF_RANGE", f"You can book up to {HORIZON_DAYS} days ahead.")
-    patient = await session.scalar(select(Patient).where(Patient.user_id == principal.user_id))
     upcoming = (await session.scalars(select(Appointment).where(Appointment.patient_id == patient.id, Appointment.starts_at > now,
                                                                 Appointment.status == "booked"))).all()
     if len(upcoming) >= MAX_UPCOMING:
         raise Conflict("TOO_MANY_APPOINTMENTS", f"You can have at most {MAX_UPCOMING} upcoming appointments.")
     if any(a.doctor_user_id == d.id and a.starts_at.astimezone(TZ).date() == when.date() for a in upcoming):
         raise Conflict("ALREADY_BOOKED_THAT_DAY", "You already have an appointment with this doctor that day.")
-    a = Appointment(patient_id=patient.id, doctor_user_id=d.id, starts_at=when, reason=(body.reason or "").strip() or None)
+    a = Appointment(patient_id=patient.id, doctor_user_id=d.id, starts_at=when, reason=(body.reason or "").strip() or None, confirmation="pending")
     session.add(a)
     try:
         await session.commit()
@@ -126,8 +122,9 @@ async def cancel(appointment_id: str, principal: Principal = Depends(current_pri
     if a is None:
         raise NotFound("APPOINTMENT_NOT_FOUND", "No such appointment.")
     if principal.role == "patient":
-        patient = await session.scalar(select(Patient).where(Patient.user_id == principal.user_id))
+        patient = await authorize(session, principal, "me", "write", "appointments")
         if a.patient_id != patient.id:
+            await session.commit()
             raise NotFound("APPOINTMENT_NOT_FOUND", "No such appointment.")
     elif principal.role == "doctor":
         if a.doctor_user_id != principal.user_id:
@@ -170,6 +167,8 @@ async def set_status(appointment_id: str, body: StatusIn, principal: Principal =
     if a.status == "cancelled":
         raise Conflict("APPOINTMENT_CLOSED", "This appointment was cancelled.")
     a.status, a.updated_at = body.status, utcnow()
+    if a.confirmation == "pending":
+        a.confirmation = "confirmed"   # the doctor acting on the visit confirms it
     add_audit(session, "appointment.status", "allow", actor_user_id=principal.user_id, actor_role="doctor", patient_id=a.patient_id,
               resource_type="appointment", resource_id=str(a.id), ip=principal.ip, details={"status": body.status})
     await session.commit()

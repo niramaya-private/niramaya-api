@@ -28,7 +28,7 @@ async def scan(session: AsyncSession, qr_string: str, doctor_id: uuid.UUID, *, v
         Appointment.starts_at >= datetime.combine(today, time.min, tzinfo=tz),
         Appointment.starts_at < datetime.combine(today + timedelta(days=1), time.min, tzinfo=tz)).order_by(Appointment.starts_at))
     if appt:
-        appt.status = "checked_in"
+        appt.status, appt.confirmation = "checked_in", "confirmed"   # arriving at the desk confirms the visit
     await session.commit()
     info = {"patient_id": str(patient.id), "name": user.name, "first_name": qrsvc.first_name(user),
             "age": qrsvc.age_of(patient.date_of_birth), "scopes": grant.scopes,

@@ -363,6 +363,9 @@ class Appointment(Base):
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     status: Mapped[str] = mapped_column(String(12), default="booked")  # booked | checked_in | done | no_show | cancelled
     reason: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    confirmation: Mapped[str] = mapped_column(String(10), default="confirmed", server_default="confirmed")  # pending | confirmed | declined
+    decline_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    rescheduled_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -713,3 +716,6 @@ class Voiceprint(Base):
     embedding: Mapped[list] = mapped_column(JSON)
     model: Mapped[str] = mapped_column(String(40), default="wespeaker-resnet34-lm")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+from app.care import models as _care_models  # noqa: E402,F401  (refill requests, thread messages, tasks)

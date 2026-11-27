@@ -47,6 +47,9 @@ MIGRATIONS = [
     "CREATE INDEX IF NOT EXISTS ix_access_grants_device_id ON access_grants (device_id)",
     "ALTER TABLE patients ADD COLUMN IF NOT EXISTS health_synced_at TIMESTAMPTZ",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_slot ON appointments (doctor_user_id, starts_at) WHERE status <> 'cancelled'",
+    "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS confirmation VARCHAR(10) NOT NULL DEFAULT 'confirmed'",
+    "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS decline_note VARCHAR(300)",
+    "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS rescheduled_from TIMESTAMPTZ",
 ]
 
 

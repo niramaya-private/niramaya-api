@@ -544,6 +544,10 @@ class VisitSummary(Base):
     content: Mapped[dict] = mapped_column(JSON)          # {"lines": [...], "lines_local": [...], "medicines": [...]}
     translated: Mapped[bool] = mapped_column(Boolean, default=False)  # lines_local are machine translated
     status: Mapped[str] = mapped_column(String(8), default="active")  # active | voided
+    is_draft: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")  # hidden from the patient until released
+    released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    released_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    edited: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -713,3 +717,8 @@ class Voiceprint(Base):
     embedding: Mapped[list] = mapped_column(JSON)
     model: Mapped[str] = mapped_column(String(40), default="wespeaker-resnet34-lm")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- Phase 32: referrals and check-ins ----
+from app.briefs.checkin_models import PrevisitCheckin  # noqa: E402,F401
+from app.referrals.models import Referral  # noqa: E402,F401

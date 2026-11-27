@@ -13,9 +13,9 @@ from app.realtime.hub import hub
 
 
 async def scan(session: AsyncSession, qr_string: str, doctor_id: uuid.UUID, *, via: str,
-               device_name: str | None, actor_role: str, actor_user_id: uuid.UUID | None, ip: str | None) -> dict:
+               device_name: str | None, device_id: uuid.UUID | None = None, actor_role: str, actor_user_id: uuid.UUID | None, ip: str | None) -> dict:
     qr, patient, user = await qrsvc.resolve_qr(session, qr_string)
-    grant, created = await qrsvc.grant_from_qr(session, qr, doctor_id, user.id)
+    grant, created = await qrsvc.grant_from_qr(session, qr, doctor_id, user.id, device_id=device_id, via=via)
     add_audit(session, "hardware.qr_scan", "allow", actor_user_id=actor_user_id, actor_role=actor_role,
               resource_type="patient", patient_id=patient.id, ip=ip,
               details={"via": via, "device": device_name, "new_grant": created, "doctor_id": str(doctor_id)})

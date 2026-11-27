@@ -42,6 +42,10 @@ MIGRATIONS = [
     "ALTER TABLE transcript_segments ADD COLUMN IF NOT EXISTS text_en TEXT",
     "ALTER TABLE transcript_segments ADD COLUMN IF NOT EXISTS voice JSON",
     "CREATE SEQUENCE IF NOT EXISTS prescription_number_seq",
+    "ALTER TABLE access_grants ADD COLUMN IF NOT EXISTS device_id UUID",
+    "ALTER TABLE access_grants ADD COLUMN IF NOT EXISTS via VARCHAR(10)",
+    "CREATE INDEX IF NOT EXISTS ix_access_grants_device_id ON access_grants (device_id)",
+    "ALTER TABLE patients ADD COLUMN IF NOT EXISTS health_synced_at TIMESTAMPTZ",
     "CREATE UNIQUE INDEX IF NOT EXISTS uq_appointment_slot ON appointments (doctor_user_id, starts_at) WHERE status <> 'cancelled'",
 ]
 

@@ -37,6 +37,7 @@ class Patient(Base):
     avatar_seed: Mapped[str | None] = mapped_column(String(24), nullable=True)
     health_prompted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notifications_prompted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    health_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)  # last Apple Health upload, server time
     # False only for accounts created by the sign up flow that have not finished it. Every older row is true.
     onboarding_done: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
@@ -98,6 +99,8 @@ class AccessGrant(Base):
     scopes: Mapped[list] = mapped_column(JSON)  # ["read"] or ["read", "write"]
     source: Mapped[str] = mapped_column(String(12), default="manual")  # manual | qr | break_glass
     qr_token_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)
+    device_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True, index=True)  # desk device that scanned the QR
+    via: Mapped[str | None] = mapped_column(String(10), nullable=True)  # device | browser
     granted_by_user_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

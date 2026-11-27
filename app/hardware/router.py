@@ -35,7 +35,7 @@ def _doctor(dev: DevicePrincipal):
 async def qr_scan(body: QrIn, dev: DevicePrincipal = Depends(device_principal),
                   session: AsyncSession = Depends(get_session)):
     doctor_id = _doctor(dev)
-    r = await scan(session, body.qr_string, doctor_id, via="device", device_name=dev.device.name,
+    r = await scan(session, body.qr_string, doctor_id, via="device", device_name=dev.device.name, device_id=dev.device.id,
                    actor_role="device", actor_user_id=None, ip=dev.ip)
     i = r["info"]
     return ok({"patient": {"first_name": i["first_name"], "age": i["age"]}, "doctor_notified": r["doctor_notified"],

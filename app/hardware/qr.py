@@ -61,7 +61,8 @@ async def resolve_qr(session: AsyncSession, qr_string: str) -> tuple[QrToken, Pa
 
 
 async def grant_from_qr(session: AsyncSession, qr: QrToken, doctor_id: uuid.UUID,
-                        patient_user_id: uuid.UUID) -> tuple[AccessGrant, bool]:
+                        patient_user_id: uuid.UUID, *, device_id: uuid.UUID | None = None,
+                        via: str | None = None) -> tuple[AccessGrant, bool]:
     """Scanning is the consent moment. Returns (grant, created). Rescanning the same code reuses the grant."""
     now = utcnow()
     g = await session.scalar(select(AccessGrant).where(
@@ -71,7 +72,7 @@ async def grant_from_qr(session: AsyncSession, qr: QrToken, doctor_id: uuid.UUID
     if g is not None:
         return g, False
     g = AccessGrant(patient_id=qr.patient_id, grantee_user_id=doctor_id, scopes=qr.scopes, source="qr",
-                    qr_token_id=qr.id, granted_by_user_id=patient_user_id,
+                    qr_token_id=qr.id, device_id=device_id, via=via, granted_by_user_id=patient_user_id,
                     expires_at=now + timedelta(minutes=qr.grant_minutes))
     session.add(g)
     return g, True

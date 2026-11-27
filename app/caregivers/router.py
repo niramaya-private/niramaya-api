@@ -4,7 +4,7 @@ import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,16 +32,8 @@ def hash_code(code: str) -> str:
 class InviteIn(BaseModel):
     identifier: str | None = Field(default=None, max_length=160)
     label: str | None = Field(default=None, max_length=60)
-    scopes: list[str] = Field(default_factory=lambda: ["doses", "appointments"], max_length=3)
+    scopes: list[str] = Field(default_factory=lambda: ["doses", "appointments"], max_length=10)
     days: int = Field(default=30, ge=1, le=90)
-
-    @field_validator("scopes")
-    @classmethod
-    def _scopes(cls, v):
-        bad = [s for s in v if s not in SCOPES]
-        if bad or not v:
-            raise ValueError("CAREGIVER_SCOPE_INVALID")
-        return sorted(set(v))
 
 
 def live(link: CaregiverLink) -> bool:
@@ -51,6 +43,10 @@ def live(link: CaregiverLink) -> bool:
 @router.post("", status_code=201)
 async def invite(body: InviteIn, principal: Principal = Depends(patient_only), session: AsyncSession = Depends(get_session)):
     p = await authorize(session, principal, "me", "write", "caregivers")
+    bad = [x for x in body.scopes if x not in SCOPES]
+    if bad or not body.scopes:
+        raise ValidationError("CAREGIVER_SCOPE_INVALID", "Choose from doses, appointments and messages. Records cannot be shared with a caregiver.", {"allowed": list(SCOPES)})
+    scopes = sorted(set(body.scopes))
     ident = None
     if body.identifier and body.identifier.strip():
         _, ident = normalize_identifier(body.identifier)
@@ -60,7 +56,7 @@ async def invite(body: InviteIn, principal: Principal = Depends(patient_only), s
     if sum(live(r) for r in rows) >= MAX_LIVE:
         raise Conflict("CAREGIVER_LIMIT", f"You can have up to {MAX_LIVE} caregivers at a time. Remove one first.")
     code = "".join(secrets.choice(CODE_ALPHABET) for _ in range(8))
-    link = CaregiverLink(patient_id=p.id, invite_identifier=ident, code_hash=hash_code(code), scopes=body.scopes, status="invited",
+    link = CaregiverLink(patient_id=p.id, invite_identifier=ident, code_hash=hash_code(code), scopes=scopes, status="invited",
                          label=(body.label or "").strip() or None, expires_at=utcnow() + timedelta(days=body.days))
     session.add(link)
     await session.flush()

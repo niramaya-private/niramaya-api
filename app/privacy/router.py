@@ -26,6 +26,8 @@ DEVICE_LABELS = {"hardware.qr_scan": "scanned your QR code at the desk", "hardwa
 def _label(action: str) -> str:
     if action in DEVICE_LABELS:
         return DEVICE_LABELS[action]
+    if action == "patient.read.emergency_public":
+        return "opened your public emergency card link"
     kind = "changed" if ".write." in action else "viewed"
     what = action.split(".")[-1].replace("_", " ")
     return f"{kind} your {what}"

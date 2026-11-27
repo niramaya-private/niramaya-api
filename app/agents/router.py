@@ -29,6 +29,6 @@ def _row(v: VisitSummary) -> dict:
 @router.get("/patients/{patient_id}/visit-summaries")
 async def visit_summaries(patient_id: str, principal: Principal = Depends(current_principal), session: AsyncSession = Depends(get_session)):
     p = await authorize(session, principal, patient_id, "read", "visit_summaries")
-    rows = (await session.scalars(select(VisitSummary).where(VisitSummary.patient_id == p.id, VisitSummary.status == "active").order_by(VisitSummary.created_at.desc()).limit(20))).all()
+    rows = (await session.scalars(select(VisitSummary).where(VisitSummary.patient_id == p.id, VisitSummary.status == "active", VisitSummary.is_draft.is_(False)).order_by(VisitSummary.created_at.desc()).limit(20))).all()
     await session.commit()
     return ok([_row(v) for v in rows], {"note": "Written from what your doctor signed. Translations are machine made and not reviewed."})

@@ -50,6 +50,10 @@ MIGRATIONS = [
     "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS confirmation VARCHAR(10) NOT NULL DEFAULT 'confirmed'",
     "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS decline_note VARCHAR(300)",
     "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS rescheduled_from TIMESTAMPTZ",
+    "ALTER TABLE visit_summaries ADD COLUMN IF NOT EXISTS is_draft BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE visit_summaries ADD COLUMN IF NOT EXISTS released_at TIMESTAMPTZ",
+    "ALTER TABLE visit_summaries ADD COLUMN IF NOT EXISTS released_by UUID",
+    "ALTER TABLE visit_summaries ADD COLUMN IF NOT EXISTS edited BOOLEAN NOT NULL DEFAULT FALSE",
 ]
 
 

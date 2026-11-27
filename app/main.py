@@ -48,6 +48,11 @@ from app.doctor.roster import router as roster_router
 from app.agents.harness_router import router as harness_router
 from app.agents.voice_router import router as voice_router
 from app.care import badges, booking_router, refill_router, task_router, thread_router
+from app.labs_inbox.router import router as abnormal_router
+from app.agents.visit_router import router as visit_summary_router
+from app.briefs.checkin_router import router as checkin_router
+from app.referrals.patient_router import router as ref_patient_router
+from app.referrals.router import router as referrals_router
 
 setup_logging()
 log = logging.getLogger("niramaya")
@@ -108,5 +113,5 @@ install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, profile_router, patients_router, graph_router, connections_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
           hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, voice_router, roster_router, messages_router, tg_bot_router, tg_me_router,
-          refill_router.router, booking_router.router, thread_router.router, task_router.router, badges.router):
+          refill_router.router, booking_router.router, thread_router.router, task_router.router, badges.router, ref_patient_router, referrals_router, abnormal_router, visit_summary_router, checkin_router):
     app.include_router(r)

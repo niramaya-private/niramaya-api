@@ -8,6 +8,7 @@ the user becomes an anonymous disabled account.
 import asyncio
 import logging
 import uuid
+from datetime import timedelta
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -16,7 +17,7 @@ from app import graph
 from app.audit.service import add_audit
 from app.caregivers.models import CaregiverLink
 from app.config import get_settings
-from app.core.errors import AppError, Forbidden
+from app.core.errors import AppError, DependencyUnavailable, Forbidden
 from app.dataportability.exports import delete_object
 from app.dataportability.models import DataExport, ErasureRequest
 from app.db import Base, SessionLocal, utcnow
@@ -85,9 +86,10 @@ async def erase_patient(session: AsyncSession, req: ErasureRequest, dry_run: boo
         return report
     if not get_settings().erasure_execute_enabled:
         raise Forbidden("ERASURE_DISABLED", "Real erasure is switched off on this server.")
-    if req.status not in ("scheduled", "failed"):
+    stale = req.status == "running" and req.started_at is not None and req.started_at < utcnow() - timedelta(minutes=15)   # a crashed run can be repeated
+    if req.status not in ("scheduled", "failed") and not stale:
         raise AppError("ERASURE_NOT_RUNNABLE", f"This request is {req.status}.", status=409)
-    pid, uid = req.patient_id, req.user_id
+    pid, uid, rid = req.patient_id, req.user_id, req.id
     req.status, req.started_at, req.error = "running", utcnow(), None
     await session.commit()
     try:
@@ -124,11 +126,11 @@ async def erase_patient(session: AsyncSession, req: ErasureRequest, dry_run: boo
         return req.result
     except Exception as exc:
         await session.rollback()
-        req = await session.get(ErasureRequest, req.id)
+        req = await session.get(ErasureRequest, rid)
         req.status, req.error = "failed", type(exc).__name__ + ": " + str(exc)[:200]
-        add_audit(session, "privacy.erasure_complete", "error", actor_role="system", resource_type="erasure", resource_id=str(req.id), patient_id=pid, details={"error": type(exc).__name__})
+        add_audit(session, "privacy.erasure_complete", "error", actor_role="system", resource_type="erasure", resource_id=str(rid), patient_id=pid, details={"error": type(exc).__name__})
         await session.commit()
-        raise
+        raise DependencyUnavailable("ERASURE_FAILED", "The erasure stopped part way and nothing in the database was removed. Fix the cause and run it again.", {"request_id": str(rid)})
 
 
 async def erasure_loop() -> None:

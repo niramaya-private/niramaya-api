@@ -38,7 +38,7 @@ async def request_export(tasks: BackgroundTasks, principal: Principal = Depends(
     recent = (await session.scalars(select(DataExport).where(DataExport.patient_id == p.id, DataExport.created_at > now - timedelta(days=1)))).all()
     if any(r.status in ("queued", "running") and r.created_at > now - exports.RUNNING_STALE for r in recent):
         raise Conflict("EXPORT_IN_PROGRESS", "An export is already being prepared.")
-    if len(recent) >= MAX_PER_DAY:
+    if sum(r.status != "failed" for r in recent) >= MAX_PER_DAY:   # a failed build does not use up the day
         raise RateLimited("RATE_LIMITED", f"You can ask for {MAX_PER_DAY} exports a day.", 3600)
     ex = DataExport(patient_id=p.id)
     session.add(ex)

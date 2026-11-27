@@ -80,6 +80,7 @@ async def get_session():
 async def init_db(retries: int = 30, delay: float = 2.0) -> None:
     """Wait for Postgres, enable pgvector, create tables. Raises after the retries run out."""
     import app.models  # noqa: F401  (register tables)
+    import app.caregivers.models, app.dataportability.models, app.emergency.models, app.vaccines.models  # noqa: F401,E401
 
     last: Exception | None = None
     for attempt in range(1, retries + 1):

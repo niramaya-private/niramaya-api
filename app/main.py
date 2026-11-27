@@ -35,6 +35,12 @@ from app.agents.chat_router import router as agent_chat_router
 from app.hardware.camera_ws import router as camera_router
 from app.careplan.router import router as careplan_router
 from app.privacy.router import router as privacy_router
+from app.emergency.router import router as emergency_router
+from app.vaccines.router import router as vaccines_router
+from app.caregivers.router import router as caregivers_router
+from app.caregivers.caregiver_router import router as caregiver_view_router
+from app.dataportability.router import router as portability_router
+from app.dataportability.admin_router import router as erasure_admin_router
 from app.procedures.router import router as procedures_router
 from app.drugs.router import router as drugs_router
 from app.hardware.router import router as hw_router
@@ -81,6 +87,20 @@ async def _purge_loop():
             log.warning("nonce purge failed: %s", type(exc).__name__)
 
 
+async def _expire_exports():
+    """Delete export zips once their 24 hours are over."""
+    from app.dataportability.exports import expire_due
+    from app.db import SessionLocal
+    while True:
+        await asyncio.sleep(1800)
+        try:
+            async with SessionLocal() as s:
+                await expire_due(s)
+                await s.commit()
+        except Exception as exc:
+            log.warning("export expiry failed: %s", type(exc).__name__)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     s = get_settings()
@@ -96,10 +116,16 @@ async def lifespan(app: FastAPI):
     sealer = asyncio.create_task(seal_loop())
     from app.consults.sweeper import close_stale, sweep_loop
     sweeper = asyncio.create_task(sweep_loop())
+    from app.dataportability.erasure import erasure_loop
+    eraser = asyncio.create_task(erasure_loop()) if s.erasure_job_enabled and s.erasure_execute_enabled else None
+    expirer = asyncio.create_task(_expire_exports())
     yield
     task.cancel()
     sealer.cancel()
     sweeper.cancel()
+    expirer.cancel()
+    if eraser:
+        eraser.cancel()
     catalog.cancel()
     await graph.close()
     await engine.dispose()
@@ -113,5 +139,6 @@ install_handlers(app)
 for r in (health_router, auth_router, me_router, audit_router, profile_router, patients_router, graph_router, connections_router, allergies.router,
           conditions.router, medications.router, vitals.router, documents_router, patient_qr.router, hw_admin.router,
           hw_router, ws_router, consults_router, rx_router, careplan_router, appointments_router, rag_router, admin_auth_router, admin_staff_router, admin_ops_router, breakglass_router, drugs_router, agents_router, agent_chat_router, privacy_router, camera_router, procedures_router, kb_router, harness_router, voice_router, roster_router, messages_router, tg_bot_router, tg_me_router,
-          refill_router.router, booking_router.router, thread_router.router, task_router.router, badges.router, ref_patient_router, referrals_router, abnormal_router, visit_summary_router, checkin_router):
+          refill_router.router, booking_router.router, thread_router.router, task_router.router, badges.router, ref_patient_router, referrals_router, abnormal_router, visit_summary_router, checkin_router,
+          emergency_router, vaccines_router, caregivers_router, caregiver_view_router, portability_router, erasure_admin_router):
     app.include_router(r)

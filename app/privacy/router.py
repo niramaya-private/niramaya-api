@@ -11,6 +11,7 @@ from app.core.errors import Conflict
 from app.db import get_session, utcnow
 from app.models import (AccessGrant, AgentConversation, Allergy, Appointment, AuditLog, CareItem, Condition, DoseEvent, LabResult, Medication, PatientNominee, Prescription,
                         PrescriptionItem, PrivacyRequest, User, VisitSummary, Vital)
+from app.dataportability.builder import build_export
 from app.patients.access import authorize
 
 router = APIRouter(prefix="/api/patients/me", tags=["privacy"])
@@ -25,6 +26,8 @@ DEVICE_LABELS = {"hardware.qr_scan": "scanned your QR code at the desk", "hardwa
 def _label(action: str) -> str:
     if action in DEVICE_LABELS:
         return DEVICE_LABELS[action]
+    if action == "patient.read.emergency_public":
+        return "opened your public emergency card link"
     kind = "changed" if ".write." in action else "viewed"
     what = action.split(".")[-1].replace("_", " ")
     return f"{kind} your {what}"
@@ -73,31 +76,7 @@ async def access_log(principal: Principal = Depends(patient_only), session: Asyn
 @router.get("/export")
 async def export(principal: Principal = Depends(patient_only), session: AsyncSession = Depends(get_session)):
     p = await authorize(session, principal, "me", "read", "export")
-
-    async def rows(model, *cond):
-        return (await session.scalars(select(model).where(model.patient_id == p.id, *cond))).all()
-
-    def d(r, skip=("patient_id",)):
-        return {c.name: getattr(r, c.name) for c in r.__table__.columns if c.name not in skip}
-    user = await session.get(User, p.user_id)
-    rx = await rows(Prescription)
-    items = (await session.scalars(select(PrescriptionItem).where(PrescriptionItem.prescription_id.in_([r.id for r in rx])))).all() if rx else []
-    out = {
-        "exported_at": utcnow(), "format": "niramaya-export-1", "note": "Everything Niramaya holds for you, as you asked. Synthetic demo data.",
-        "profile": {"name": user.name, "contact": user.identifier, "language": user.preferred_language, "date_of_birth": p.date_of_birth, "sex": p.sex, "blood_group": p.blood_group},
-        "allergies": [d(r) for r in await rows(Allergy, Allergy.deleted_at.is_(None))],
-        "conditions": [d(r) for r in await rows(Condition, Condition.deleted_at.is_(None))],
-        "medicines": [d(r) for r in await rows(Medication, Medication.deleted_at.is_(None))],
-        "dose_history": [d(r) for r in await rows(DoseEvent)],
-        "vitals": [d(r) for r in await rows(Vital)],
-        "lab_results": [d(r) for r in await rows(LabResult, LabResult.status != "discarded")],
-        "prescriptions": [{**d(r), "items": [d(i, skip=("prescription_id",)) for i in items if i.prescription_id == r.id]} for r in rx],
-        "care_plan": [d(r) for r in await rows(CareItem)],
-        "visit_summaries": [d(r) for r in await rows(VisitSummary)],
-        "appointments": [d(r) for r in await rows(Appointment)],
-        "access_grants": [d(r) for r in await rows(AccessGrant)],
-        "assistant_conversations": [{"id": c.id, "created_at": c.created_at, "messages": c.messages} for c in (await session.scalars(select(AgentConversation).where(AgentConversation.user_id == principal.user_id))).all()],
-    }
+    out = await build_export(session, p)
     add_audit(session, "privacy.export", "allow", actor_user_id=principal.user_id, actor_role="patient", patient_id=p.id, ip=principal.ip)
     await session.commit()
     return ok(out)

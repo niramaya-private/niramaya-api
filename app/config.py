@@ -48,6 +48,10 @@ class Settings(BaseSettings):
     telegram_bot_username: str = ""  # used only to build the t.me link shown with a link code
     telegram_link_days: int = 90  # a link ends this many days after it was last used
 
+    erasure_execute_enabled: bool = False  # a real account erasure only runs when this is true (dry runs always work)
+    erasure_job_enabled: bool = False  # the loop that picks up erasures whose grace has ended
+    erasure_grace_days: int = 7
+
     consult_stale_hours: int = 8  # a consult left open this long is closed automatically (0 turns it off)
     access_ttl_min: int = 15
     refresh_ttl_days: int = 30

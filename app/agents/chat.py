@@ -58,7 +58,7 @@ async def _answer(question: str, results: list[ToolResult], lang: str, patient_v
     sources = [{"n": i + 1, **f.source} for i, f in enumerate(facts)]
     sentences = None
     if not det:
-        model = await pipeline._gemini(question, [SimpleNamespace(text=f.text) for f in facts])  # None without a key: the deterministic path runs
+        model = await pipeline._model_answer(question, [SimpleNamespace(text=f.text) for f in facts])  # None without a key: the deterministic path runs
         if model:
             sentences = []
             for m in model:

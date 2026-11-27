@@ -1,13 +1,12 @@
-"""Lab report extraction. Offline fake (text files only) by default, Gemini when GEMINI_API_KEY is set."""
+"""Lab report extraction. Offline fake (text files only) by default, OpenRouter (OPENROUTER_OCR_MODEL) when OPENROUTER_API_KEY is set."""
 import base64
 import json
 import logging
 import re
 from dataclasses import dataclass
 
-import httpx
-
 from app.config import get_settings
+from app.providers import openrouter
 
 log = logging.getLogger("niramaya.ocr")
 
@@ -46,35 +45,36 @@ async def extract_labs(data: bytes, mime: str) -> tuple[list[LabDraft], str | No
     """Return (drafts, note). Raises ExtractionError when a configured provider fails."""
     if mime == "text/plain":
         return parse_text(data.decode("utf-8", errors="replace")), None
-    key = get_settings().gemini_api_key
-    if not key:
+    if not openrouter.configured():
         return [], "No OCR provider is configured, so this file was stored but not read."
-    return await _gemini(data, mime, key), None
+    return await _openrouter(data, mime), None
 
 
-_SCHEMA = {"type": "OBJECT", "properties": {"results": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {
-    "analyte": {"type": "STRING"}, "value": {"type": "NUMBER"}, "unit": {"type": "STRING"},
-    "ref_low": {"type": "NUMBER"}, "ref_high": {"type": "NUMBER"}}, "required": ["analyte", "value"]}}},
-    "required": ["results"]}
+_SCHEMA = {"type": "object", "properties": {"results": {"type": "array", "items": {"type": "object", "properties": {
+    "analyte": {"type": "string"}, "value": {"type": "number"}, "unit": {"type": ["string", "null"]},
+    "ref_low": {"type": ["number", "null"]}, "ref_high": {"type": ["number", "null"]}},
+    "required": ["analyte", "value", "unit", "ref_low", "ref_high"], "additionalProperties": False}}},
+    "required": ["results"], "additionalProperties": False}
+_PROMPT = ("Extract every laboratory result from this report. Return only values that are printed in the "
+           "document. Do not guess missing values or reference ranges; use null instead.")
 
 
-async def _gemini(data: bytes, mime: str, key: str) -> list[LabDraft]:
-    url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
-    body = {
-        "contents": [{"parts": [
-            {"text": "Extract every laboratory result from this report. Return only values that are printed in the "
-                     "document. Do not guess missing values or reference ranges; omit them instead."},
-            {"inline_data": {"mime_type": mime, "data": base64.b64encode(data).decode()}}]}],
-        "generationConfig": {"responseMimeType": "application/json", "responseSchema": _SCHEMA, "temperature": 0},
-    }
+def _file_part(data: bytes, mime: str) -> dict:
+    url = f"data:{mime};base64,{base64.b64encode(data).decode()}"
+    if mime == "application/pdf":
+        return {"type": "file", "file": {"filename": "report.pdf", "file_data": url}}
+    return {"type": "image_url", "image_url": {"url": url}}
+
+
+async def _openrouter(data: bytes, mime: str) -> list[LabDraft]:
+    body = {"model": get_settings().openrouter_ocr_model, "temperature": 0,
+            "messages": [{"role": "user", "content": [{"type": "text", "text": _PROMPT}, _file_part(data, mime)]}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "lab_results", "strict": True, "schema": _SCHEMA}}}
     try:
-        async with httpx.AsyncClient(timeout=60) as c:
-            r = await c.post(url, headers={"x-goog-api-key": key}, json=body)
-        r.raise_for_status()
-        text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-        items = json.loads(text)["results"]
+        res = await openrouter.post("/chat/completions", body, timeout=90)
+        items = json.loads(res["choices"][0]["message"]["content"])["results"]
         return [LabDraft(i["analyte"], float(i["value"]), i.get("unit"), i.get("ref_low"), i.get("ref_high"))
                 for i in items if i.get("analyte") and i.get("value") is not None]
-    except (httpx.HTTPError, KeyError, IndexError, ValueError, json.JSONDecodeError) as exc:
-        log.warning("gemini extraction failed: %s", type(exc).__name__)
+    except (openrouter.OpenRouterError, KeyError, IndexError, TypeError, ValueError) as exc:
+        log.warning("ocr extraction failed: %s", type(exc).__name__)
         raise ExtractionError("The OCR provider could not read this document.") from exc

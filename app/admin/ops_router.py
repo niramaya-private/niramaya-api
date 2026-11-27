@@ -25,6 +25,7 @@ from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
 from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS, HOLD, HOLD_LABEL, LAB_LABEL, PROCEDURES, RULESET
 from app.procedures.rules import HOLD_IDS, MAX_LAB_AGE_DAYS
 from app.privacy.erasure import purge_derived
+from app.providers import openrouter
 from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
@@ -359,7 +360,7 @@ async def system(principal: Principal = Depends(admin_only())):
             await c.execute(text("SELECT 1"))
     s = get_settings()
     return ok({"version": VERSION, "env": s.env, "postgres": await ping(pg), "neo4j": await ping(graph.ping), "storage": await ping(storage.ping),
-               "providers": {"gemini": bool(s.gemini_api_key), "sarvam": bool(s.sarvam_api_key), "cartesia": bool(s.cartesia_api_key), "tts": s.tts_provider}})
+               "providers": {"openrouter": openrouter.status(), "sarvam": bool(s.sarvam_api_key), "cartesia": bool(s.cartesia_api_key), "tts": s.tts_provider}})
 
 
 # ---------- drug knowledge ----------

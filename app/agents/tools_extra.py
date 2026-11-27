@@ -16,7 +16,7 @@ from app.models import AgentAction, CaseMemory, KbEntry, User, Vital
 from app.patients.access import authorize
 from app.providers import llm
 
-WEB_NEEDS_KEY = "Web search needs an LLM key (OPENROUTER_API_KEY or GEMINI_API_KEY). Nothing was searched."
+WEB_NEEDS_KEY = "Web search needs a model key (OPENROUTER_API_KEY). Nothing was searched."
 
 
 class QueryIn(BaseModel):

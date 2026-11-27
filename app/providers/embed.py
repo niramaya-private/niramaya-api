@@ -1,13 +1,12 @@
-"""Text embeddings, 256 dimensions. Gemini when GEMINI_API_KEY is set, else an offline hashing embedding.
+"""Text embeddings, 256 dimensions. OpenRouter (OPENROUTER_EMBED_MODEL, `dimensions` 256) when OPENROUTER_API_KEY is set, else an offline hashing embedding.
 The fake is a bag of hashed words and word pairs, so it matches on shared vocabulary, not on meaning."""
 import hashlib
 import logging
 import math
 import re
 
-import httpx
-
 from app.config import get_settings
+from app.providers import openrouter
 
 log = logging.getLogger("niramaya.embed")
 DIM = 256
@@ -33,25 +32,31 @@ def fake_embed(text: str) -> list[float]:
     return [x / n for x in v]
 
 
+def status() -> dict:
+    return {"provider": "openrouter" if openrouter.configured() else "offline-hash", "model": get_settings().openrouter_embed_model, "dim": DIM}
+
+
+def _fit(v: list[float]) -> list[float]:
+    """Unit length, DIM wide. A longer vector is truncated (valid for Matryoshka trained models), a shorter one is an error."""
+    if len(v) < DIM:
+        raise ValueError("short vector")
+    v = v[:DIM]
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
 async def embed(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
-    key = get_settings().gemini_api_key
-    if not key:
+    if not openrouter.configured():
         return [fake_embed(t) for t in texts]
     try:
-        async with httpx.AsyncClient(timeout=45) as c:
-            r = await c.post("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:batchEmbedContents",
-                             headers={"x-goog-api-key": key}, json={"requests": [
-                                 {"model": "models/gemini-embedding-001", "content": {"parts": [{"text": t}]}, "outputDimensionality": DIM}
-                                 for t in texts]})
-        r.raise_for_status()
-        out = []
-        for e in r.json()["embeddings"]:
-            v = e["values"]
-            n = math.sqrt(sum(x * x for x in v)) or 1.0
-            out.append([x / n for x in v])
-        return out
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
+        res = await openrouter.post("/embeddings", {"model": get_settings().openrouter_embed_model, "input": texts,
+                                                    "dimensions": DIM, "encoding_format": "float"}, timeout=45)
+        rows = sorted(res["data"], key=lambda e: e["index"])
+        if len(rows) != len(texts):
+            raise ValueError("count mismatch")
+        return [_fit(e["embedding"]) for e in rows]
+    except (openrouter.OpenRouterError, KeyError, TypeError, ValueError) as exc:
         log.warning("embedding failed: %s", type(exc).__name__)
         raise EmbedError("Embeddings are unavailable.") from exc

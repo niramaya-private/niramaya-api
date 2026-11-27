@@ -4,13 +4,13 @@
   docker compose exec -T api python -m scripts.seed_team_history --yes      # does it
   ... --yes --wipe-only                                                      # only the cleanup, no new history
   ... --yes --purge-other-users                                              # also delete every account that is not one of the 15 (QA and test users)
-  ... --yes --use-keys                                                       # let Gemini and Sarvam be called (default: offline fakes, no credits spent)
+  ... --yes --use-keys                                                       # let OpenRouter and Sarvam be called (default: offline fakes, no credits spent)
 
 It deletes: demo.patientN@niramaya.demo patients and staff, the 'Demo desk device' row, demo approvals, every old clinical row of the five teammates (so they are rebuilt), unsealed audit rows of
 those patients, their stored files and their Neo4j patient nodes. It keeps: the 15 team accounts with their authenticator, profiles and staff data, every other device (the real ESP32), the
 clinic knowledge entries, the drug tables and interaction graph, and every sealed audit row (the hash chain is never edited, new rows are appended and sealed in id order by the normal sealer).
 Safe to run twice: the second run rebuilds the same shape of data (audit rows that were already sealed stay, so the audit table only grows). If embeddings used the offline fakes, run
-`python -m scripts.reindex_embeddings --yes` after a real GEMINI_API_KEY is set."""
+`python -m scripts.reindex_embeddings --yes` after OPENROUTER_API_KEY is set."""
 import os
 import sys
 

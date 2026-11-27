@@ -1,4 +1,4 @@
-"""The language model behind the agent harness. OpenRouter or Gemini direct when a key is set, else an offline fake.
+"""The language model behind the agent harness. OpenRouter first. Direct Gemini is only a last resort when its optional key is set. Else an offline fake.
 
 chat(messages, tools, system, web) takes OpenAI style messages and returns an LLMResult. The fake never writes text:
 provider == "fake" tells the harness to run the deterministic planner instead. Keys travel in headers only and are never logged.
@@ -11,9 +11,9 @@ from dataclasses import dataclass, field
 import httpx
 
 from app.config import get_settings
+from app.providers import openrouter
 
 log = logging.getLogger("niramaya.llm")
-OPENROUTER = "https://openrouter.ai/api/v1/chat/completions"
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 
@@ -43,6 +43,17 @@ def provider_name() -> str:
     return "openrouter" if s.openrouter_api_key else ("gemini" if s.gemini_api_key else "fake")
 
 
+def _or_fail(exc: Exception) -> LLMUnavailable:
+    code = getattr(exc, "code", "")
+    if code == "QUOTA":
+        return LLMUnavailable("LLM_QUOTA", "The language model is over its quota right now.")
+    if code == "KEY_REJECTED":
+        return LLMUnavailable("LLM_KEY_REJECTED", "The language model key was rejected.")
+    if code in ("HTTP", "OPEN", "BAD_RESPONSE"):
+        return LLMUnavailable("LLM_UNAVAILABLE", "The language model could not answer.")
+    return LLMUnavailable("LLM_UNAVAILABLE", "The language model could not be reached.")
+
+
 def _fail(exc: Exception, who: str) -> LLMUnavailable:
     if isinstance(exc, httpx.HTTPStatusError):
         st = exc.response.status_code
@@ -60,7 +71,13 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, system: st
     """tools: [{name, description, parameters}] (JSON schema). Raises LLMUnavailable when a configured provider fails."""
     prov = provider_name()
     if prov == "openrouter":
-        return await _openrouter(messages, tools, system, web)
+        try:
+            return await _openrouter(messages, tools, system, web)
+        except LLMUnavailable:
+            if get_settings().gemini_api_key and not get_settings().llm_provider.lower() == "openrouter":
+                log.warning("openrouter failed, trying optional direct gemini")
+                return await _gemini(messages, tools, system, web)
+            raise
     if prov == "gemini":
         return await _gemini(messages, tools, system, web)
     return LLMResult(provider="fake")
@@ -75,12 +92,9 @@ async def _openrouter(messages, tools, system, web) -> LLMResult:
     if web:
         body["plugins"] = [{"id": "web", "max_results": 4}]
     try:
-        async with httpx.AsyncClient(timeout=60) as c:
-            r = await c.post(OPENROUTER, headers={"Authorization": f"Bearer {s.openrouter_api_key}", "X-Title": "Niramaya"}, json=body)
-        r.raise_for_status()
-        msg = r.json()["choices"][0]["message"]
-    except (httpx.HTTPError, KeyError, IndexError, ValueError) as exc:
-        raise _fail(exc, "openrouter") from exc
+        msg = (await openrouter.post("/chat/completions", body))["choices"][0]["message"]
+    except (openrouter.OpenRouterError, KeyError, IndexError, TypeError) as exc:
+        raise _or_fail(exc) from exc
     calls = []
     for tc in msg.get("tool_calls") or []:
         try:

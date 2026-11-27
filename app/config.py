@@ -23,7 +23,7 @@ class Settings(BaseSettings):
     aws_region: str = "ap-south-1"
     jwt_secret: str = DEV_SECRET
     field_key: str = ""
-    gemini_api_key: str = ""
+    gemini_api_key: str = ""  # optional and deprecated: only a last resort fallback for chat when OpenRouter fails. Nothing requires it.
     sarvam_api_key: str = ""
     tts_provider: str = "auto"  # auto (Cartesia, then Sarvam, then offline), cartesia, or sarvam
     cartesia_api_key: str = ""
@@ -37,9 +37,12 @@ class Settings(BaseSettings):
     sarvam_tts_model: str = "bulbul:v3"
     sarvam_tts_speaker: str = "ritu"
     gemini_model: str = "gemini-2.5-flash"
-    llm_provider: str = "auto"  # auto (OpenRouter, then Gemini, then offline), openrouter, gemini or fake
+    llm_provider: str = "auto"  # auto (OpenRouter, then direct Gemini if its optional key is set, then offline), openrouter, gemini or fake
     openrouter_api_key: str = ""
-    openrouter_model: str = "google/gemini-2.5-flash"  # any OpenRouter model id, free or paid; it must support tool calling for the tool loop
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    openrouter_model: str = "google/gemini-2.5-flash"  # chat. Any OpenRouter model id; it must support tool calling for the tool loop
+    openrouter_ocr_model: str = "google/gemini-2.5-flash"  # lab report reading. Must accept images and PDFs
+    openrouter_embed_model: str = "openai/text-embedding-3-small"  # must honour `dimensions`: vectors are 256 wide. Changing it needs a full reindex
     llm_timeout_s: float = 30.0  # read timeout of one model call
     llm_cache_s: int = 120  # identical model calls inside this window are answered from memory (0 turns it off)
     agent_log_days: int = 365  # how long the agent interaction log keeps rows (0 keeps them forever)

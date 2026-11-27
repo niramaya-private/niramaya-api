@@ -5,14 +5,13 @@ import re
 import uuid
 from collections.abc import AsyncIterator
 
-import httpx
 from sqlalchemy import select
 
 from app.config import get_settings
 from app.db import SessionLocal
 from app.drugs.catalog import scan_text
 from app.models import Chunk, Patient
-from app.providers import embed, speech
+from app.providers import embed, openrouter, speech
 from app.rag import guard, index
 from app.safety import engine
 
@@ -49,24 +48,26 @@ def supported(sentence: str, cited: list[str]) -> bool:
     return nums <= c and len(s & c) / len(s) >= 0.6
 
 
-async def _gemini(question: str, facts: list[Chunk]) -> list[dict] | None:
-    key = get_settings().gemini_api_key
-    if not key:
+_ANSWER_SCHEMA = {"type": "object", "properties": {"sentences": {"type": "array", "items": {"type": "object", "properties": {
+    "text": {"type": "string"}, "cites": {"type": "array", "items": {"type": "integer"}}}, "required": ["text", "cites"], "additionalProperties": False}}},
+    "required": ["sentences"], "additionalProperties": False}
+
+
+async def _model_answer(question: str, facts: list[Chunk]) -> list[dict] | None:
+    """Model written sentences with fact numbers, or None (no key, or the model failed) so the extractive path runs."""
+    if not openrouter.configured():
         return None
     numbered = "\n".join(f"[{i + 1}] {c.text}" for i, c in enumerate(facts))
-    body = {"contents": [{"parts": [{"text": "Answer the patient's question using ONLY these numbered facts. Write short plain sentences. Every sentence "
-            "must list the fact numbers it uses. Do not add anything that is not in the facts. If the facts do not answer the question, return no sentences.\n\n"
-            f"Facts:\n{numbered}\n\nQuestion: {question}"}]}],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0, "responseSchema": {"type": "OBJECT", "properties": {
-                "sentences": {"type": "ARRAY", "items": {"type": "OBJECT", "properties": {"text": {"type": "STRING"}, "cites": {"type": "ARRAY", "items": {"type": "INTEGER"}}},
-                                                           "required": ["text", "cites"]}}}, "required": ["sentences"]}}}
+    prompt = ("Answer the patient's question using ONLY these numbered facts. Write short plain sentences. Every sentence "
+              "must list the fact numbers it uses. Do not add anything that is not in the facts. If the facts do not answer the question, return no sentences.\n\n"
+              f"Facts:\n{numbered}\n\nQuestion: {question}")
+    body = {"model": get_settings().openrouter_model, "temperature": 0, "messages": [{"role": "user", "content": prompt}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": _ANSWER_SCHEMA}}}
     try:
-        async with httpx.AsyncClient(timeout=45) as c:
-            r = await c.post(f"https://generativelanguage.googleapis.com/v1beta/models/{get_settings().gemini_model}:generateContent", headers={"x-goog-api-key": key}, json=body)
-        r.raise_for_status()
-        return json.loads(r.json()["candidates"][0]["content"]["parts"][0]["text"])["sentences"]
-    except (httpx.HTTPError, KeyError, IndexError, ValueError):
-        log.warning("gemini answer failed, using extractive")
+        data = await openrouter.post("/chat/completions", body, timeout=45)
+        return json.loads(data["choices"][0]["message"]["content"])["sentences"]
+    except (openrouter.OpenRouterError, KeyError, IndexError, TypeError, ValueError):
+        log.warning("model answer failed, using extractive")
         return None
 
 
@@ -157,13 +158,13 @@ async def run(patient_id: uuid.UUID, question: str, lang: str, viewer: str = "pa
             return
         cites = {str(c.id): {"source_type": c.source_type, "source_id": c.source_id, "text": c.text} for c in top}
         yield _step("answer")
-        model = await _gemini(qe, top)
+        model = await _model_answer(qe, top)
         trimmed = False
         if model is None:
             engine_name = "extractive"
             kept = [{"text": c.text, "cites": [str(c.id)]} for c in top[:4]]
         else:
-            engine_name, kept = "gemini", []
+            engine_name, kept = "openrouter", []
             for m in model:
                 ids = [str(top[i - 1].id) for i in m.get("cites", []) if 1 <= i <= len(top)]
                 if ids and supported(m["text"], [cites[i]["text"] for i in ids]):

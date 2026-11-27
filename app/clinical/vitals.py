@@ -132,6 +132,8 @@ async def add_batch(patient_id: str, body: BatchIn, principal: Principal = Depen
     for r in unique:
         res = await session.execute(pg_insert(Vital).values(**r).on_conflict_do_nothing(constraint="uq_vital_external"))
         inserted += res.rowcount or 0
+    if principal.role == "patient" and any(r["source"] == "healthkit" for r in unique):
+        p.health_synced_at = utcnow()   # server side sync time, survives an app reinstall
     await session.commit()
     return ok({"received": len(rows), "inserted": inserted, "duplicates": len(rows) - inserted,
                "keyed": len(keyed)})

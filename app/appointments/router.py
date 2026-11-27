@@ -17,6 +17,7 @@ from app.core.envelope import ok
 from app.core.errors import Conflict, ValidationError, NotFound
 from app.db import get_session, utcnow
 from app.models import Appointment, Patient, User
+from app.patients.access import authorize
 
 router = APIRouter(prefix="/api", tags=["appointments"])
 TZ = ZoneInfo("Asia/Kolkata")
@@ -107,10 +108,16 @@ async def book(body: BookIn, principal: Principal = Depends(require_role("patien
 
 @router.get("/appointments/mine")
 async def mine(principal: Principal = Depends(require_role("patient")), session: AsyncSession = Depends(get_session)):
-    patient = await session.scalar(select(Patient).where(Patient.user_id == principal.user_id))
+    """The patient's own appointments. A checked in visit is still upcoming for the patient, so it is returned with
+    status "booked" and checked_in true; the stored status is not changed."""
+    patient = await authorize(session, principal, "me", "read", "appointments")
     rows = (await session.execute(select(Appointment, User).join(User, User.id == Appointment.doctor_user_id)
                                   .where(Appointment.patient_id == patient.id).order_by(Appointment.starts_at.desc()).limit(50))).all()
-    return ok([appt(a, doctor=u.name) for a, u in rows])
+    add_audit(session, "patient.read.appointments", "allow", actor_user_id=principal.user_id, actor_role="patient",
+              resource_type="appointments", patient_id=patient.id, ip=principal.ip)
+    await session.commit()
+    return ok([{**appt(a, doctor=u.name), "status": "booked" if a.status == "checked_in" else a.status,
+                "checked_in": a.status == "checked_in"} for a, u in rows])
 
 
 @router.delete("/appointments/{appointment_id}")

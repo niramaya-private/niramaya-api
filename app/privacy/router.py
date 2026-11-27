@@ -1,5 +1,5 @@
 """What a patient can see and do about their own data: who looked, a full copy, a nominee, a request to be erased."""
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,10 +19,24 @@ patient_only = require_role("patient")
 ACTIONS = {"read": "viewed", "write": "changed"}
 
 
+DEVICE_LABELS = {"hardware.qr_scan": "scanned your QR code at the desk", "hardware.document_capture": "photographed a document for your record"}
+
+
 def _label(action: str) -> str:
+    if action in DEVICE_LABELS:
+        return DEVICE_LABELS[action]
     kind = "changed" if ".write." in action else "viewed"
     what = action.split(".")[-1].replace("_", " ")
     return f"{kind} your {what}"
+
+
+DEVICE_KIND = {"hardware.qr_scan": "qr_scan", "hardware.document_capture": "document_capture"}
+
+
+def _who(e, names: dict) -> str:
+    if e.action in DEVICE_LABELS:   # the device name only, never an id or secret
+        return (e.details or {}).get("device") or names.get(e.actor_user_id) or "Desk device"
+    return names.get(e.actor_user_id) or ("Someone" if not e.actor_user_id else "A staff member")
 
 
 def collapse(events: list[dict]) -> list[dict]:
@@ -41,7 +55,8 @@ async def access_log(principal: Principal = Depends(patient_only), session: Asyn
     p = await authorize(session, principal, "me", "read", "access_log")
     now = utcnow()
     grants = (await session.scalars(select(AccessGrant).where(AccessGrant.patient_id == p.id).order_by(AccessGrant.created_at.desc()).limit(50))).all()
-    events = (await session.scalars(select(AuditLog).where(AuditLog.patient_id == p.id, AuditLog.actor_user_id != principal.user_id, AuditLog.action.like("patient.%"))
+    events = (await session.scalars(select(AuditLog).where(AuditLog.patient_id == p.id, or_(AuditLog.actor_user_id.is_(None), AuditLog.actor_user_id != principal.user_id),
+                                                    or_(AuditLog.action.like("patient.%"), AuditLog.action.in_(list(DEVICE_LABELS))))
                                     .order_by(AuditLog.id.desc()).limit(100))).all()
     ids = {g.grantee_user_id for g in grants} | {e.actor_user_id for e in events if e.actor_user_id}
     names = {u.id: (u.name or "A staff member") for u in (await session.scalars(select(User).where(User.id.in_(ids)))).all()} if ids else {}
@@ -49,8 +64,8 @@ async def access_log(principal: Principal = Depends(patient_only), session: Asyn
     return ok({
         "grants": [{"id": g.id, "who": names.get(g.grantee_user_id), "scopes": g.scopes, "how": {"qr": "You showed your QR code", "break_glass": "Emergency access", "manual": "You allowed it"}.get(g.source, g.source),
                     "from": g.created_at, "until": g.expires_at, "ended": g.revoked_at, "active": g.revoked_at is None and g.expires_at > now, "emergency": g.source == "break_glass"} for g in grants],
-        "events": collapse([{"when": e.ts, "who": names.get(e.actor_user_id) or ("Someone" if not e.actor_user_id else "A staff member"), "role": e.actor_role, "what": _label(e.action),
-                             "verb": "changed" if ".write." in e.action else "viewed", "allowed": e.outcome == "allow"} for e in events]),
+        "events": collapse([{"when": e.ts, "who": _who(e, names), "role": e.actor_role, "what": _label(e.action), "kind": DEVICE_KIND.get(e.action),
+                             "verb": "changed" if (".write." in e.action or e.action == "hardware.document_capture") else "viewed", "allowed": e.outcome == "allow"} for e in events]),
         "note": "Every time someone other than you opens or changes your record, it is written here.",
     })
 

@@ -3,6 +3,7 @@
 The fake exists so the whole pipeline runs with no key and no microphone: it "hears" audio that carries the marker
 NIRAMAYA-SPEECH: followed by UTF-8 text and a zero byte (see encode_fake_speech). Real audio gets no transcript.
 """
+from collections import OrderedDict
 import base64
 import io
 import logging
@@ -146,7 +147,26 @@ async def _cartesia(text: str, language: str) -> bytes:
     return wav_bytes(r.content, 24000)  # proper header, so every player accepts it
 
 
+_TTS_CACHE: "OrderedDict[tuple, tuple[bytes, str]]" = OrderedDict()
+_TTS_CACHE_MAX = 200
+
+
 async def synthesize(text: str, language: str) -> tuple[bytes, str]:
+    """Same text, language and voice is paid for once: repeats come from a small in-memory cache."""
+    s = get_settings()
+    key = (text[:1500], language, s.tts_provider, s.sarvam_tts_speaker, s.sarvam_tts_model)
+    if key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(key)
+        return _TTS_CACHE[key]
+    out = await _synthesize(text, language)
+    if out[1] != "fake":
+        _TTS_CACHE[key] = out
+        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+            _TTS_CACHE.popitem(last=False)
+    return out
+
+
+async def _synthesize(text: str, language: str) -> tuple[bytes, str]:
     """Returns (wav bytes, engine). Cartesia speaks when its key is set, then Sarvam, then an offline stand-in."""
     pref = get_settings().tts_provider
     if get_settings().cartesia_api_key and pref in ("auto", "cartesia"):

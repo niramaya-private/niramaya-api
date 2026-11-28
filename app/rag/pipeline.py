@@ -39,6 +39,18 @@ def content(text: str) -> set[str]:
     return {norm(w) for w in WORD.findall(text) if w.lower() not in STOP and (len(w) > 2 or w.isdigit())}
 
 
+_MARKER = re.compile(r"\s*[\[(]\s*(\d+(?:\s*[,;]\s*\d+)*)\s*[\])]")
+
+
+def strip_markers(text: str, cites: list[int]) -> str:
+    """Models often write their fact numbers into the sentence, "(4)" or "[1, 2]". Those numbers are not claims, so they come out
+    before the sentence is checked or shown. Only a marker that lists numbers the sentence itself cites is removed."""
+    def drop(m: re.Match) -> str:
+        nums = {int(n) for n in re.split(r"\s*[,;]\s*", m.group(1))}
+        return "" if nums <= set(cites) else m.group(0)
+    return _MARKER.sub(drop, text).strip()
+
+
 def supported(sentence: str, cited: list[str]) -> bool:
     """Words and every number in a model written sentence must appear in the text it cites."""
     s, c = content(sentence), set().union(*[content(t) for t in cited]) if cited else set()
@@ -59,7 +71,7 @@ async def _model_answer(question: str, facts: list[Chunk]) -> list[dict] | None:
         return None
     numbered = "\n".join(f"[{i + 1}] {c.text}" for i, c in enumerate(facts))
     prompt = ("Answer the patient's question using ONLY these numbered facts. Write short plain sentences. Every sentence "
-              "must list the fact numbers it uses. Do not add anything that is not in the facts. If the facts do not answer the question, return no sentences.\n\n"
+              "must list the fact numbers it uses in the cites field only, never inside the sentence text. Do not add anything that is not in the facts. If the facts do not answer the question, return no sentences.\n\n"
               f"Facts:\n{numbered}\n\nQuestion: {question}")
     body = {"model": get_settings().openrouter_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens, "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": _ANSWER_SCHEMA}}}
@@ -76,7 +88,7 @@ def _step(name: str, detail: str = "") -> dict:
 
 
 SECOND_PERSON = [("Medicine: the patient is taking", "You are taking"), ("Medicine: the patient stopped taking", "You stopped taking"),
-                 ("If you take", "If you take")]
+                 ("The patient is taking", "You are taking"), ("The patient stopped taking", "You stopped taking"), ("If you take", "If you take")]
 
 
 async def _finish(lang: str, intent: str, engine_name: str, kept: list[dict], cites: dict, trimmed: bool, viewer: str = "patient") -> AsyncIterator[dict]:
@@ -167,8 +179,9 @@ async def run(patient_id: uuid.UUID, question: str, lang: str, viewer: str = "pa
             engine_name, kept = "openrouter", []
             for m in model:
                 ids = [str(top[i - 1].id) for i in m.get("cites", []) if 1 <= i <= len(top)]
-                if ids and supported(m["text"], [cites[i]["text"] for i in ids]):
-                    kept.append({"text": m["text"], "cites": ids})
+                text = strip_markers(m["text"], m.get("cites", []))
+                if ids and supported(text, [cites[i]["text"] for i in ids]):
+                    kept.append({"text": text, "cites": ids})
                 else:
                     trimmed = True
             if not kept:

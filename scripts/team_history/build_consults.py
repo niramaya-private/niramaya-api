@@ -181,8 +181,7 @@ async def consults(c, P, vit_rows: list[dict], labs: list[dict]) -> list[dict]:
         s.add(rx)
         await s.flush()
         s.add_all(its)
-        lines_en, meds_en = visit_agent.english_lines(rx, its)
-        s.add(VisitSummary(patient_id=c.pid, prescription_id=rid, language="en", translated=False, created_at=signed, content={"lines": lines_en, "lines_local": lines_en, "medicines": meds_en, "number": rx.number}))
+        s.add(VisitSummary(patient_id=c.pid, prescription_id=rid, language="en", translated=False, created_at=signed, content=await visit_agent.build_content(rx, its, "en")))
         care = []
         for a in k["adv"]:
             care.append(CareItem(id=uuid.uuid4(), patient_id=c.pid, prescription_id=rid, kind="advice", text=a[:300], status="done" if (c.now - signed).days > 30 and rng.random() < 0.85 else ("dismissed" if (c.now - signed).days > 30 else "pending"), created_at=signed, updated_at=signed + timedelta(days=rng.randint(1, 20))))

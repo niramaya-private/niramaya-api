@@ -15,7 +15,7 @@ from app.agents.chat import DISCLAIMER, TRY_DOCTOR, UNSAFE_WORD, run_tool
 from app.agents.toolkit import REGISTRY, Ctx, Fact, ToolResult
 from app.core.errors import AppError
 from app.providers import llm, speech
-from app.rag.pipeline import supported
+from app.rag.pipeline import supported, strip_markers
 
 log = logging.getLogger("niramaya.harness")
 MAX_STEPS = 6
@@ -87,7 +87,7 @@ def _sentences(text: str, r: Run) -> tuple[list[tuple[str, list[int]]], int]:
     kept, dropped = [], 0
     for s in re.split(r"(?<=[.!?\]])\s+(?=[A-Z\[(])", text.strip()):
         ids = [int(x) for x in re.findall(r"\[(\d+)\]", s) if 1 <= int(x) <= len(r.facts)]
-        bare = re.sub(r"\s*\[\d+\]", "", s).strip()
+        bare = strip_markers(re.sub(r"\s*\[\d+\]", "", s).strip(), ids)
         if not bare:
             continue
         if not ids or UNSAFE_WORD.search(bare) or BANNED.search(bare) or not supported(bare, [r.facts[i - 1][1].text for i in ids]):

@@ -68,6 +68,5 @@ def render(*, rx, items, patient, patient_name: str, doctor_name: str, lang: str
 {f"<h2>{e(L['advice'])}</h2><ul>{advice}</ul>" + (f"<div class='small'>{e(L['note_original'])}</div>" if not translated_note and lang != 'en' else "") if advice else ""}
 {f"<h2>{e(L['follow_up'])}</h2><div>{e(L['come_back'].format(n=rx.follow_up_days))}</div>" if rx.follow_up_days else ""}
 <div class='foot'><div><img src='{_qr('niramaya:rx:' + (rx.number or 'draft'))}' width='70'><div class='small'>{e(L['verify'])}<br>{e(rx.number or '')}</div></div>
-<div class='sig'>{e(doctor_name)}<br><span class='small'>{e(L['signature'])}</span></div></div>
-<div class='small' style='margin-top:14px'>{e(L['disclaimer'])}</div></body></html>"""
+<div class='sig'>{e(doctor_name)}<br><span class='small'>{e(L['signature'])}</span></div></div></body></html>"""
     return HTML(string=body).write_pdf()

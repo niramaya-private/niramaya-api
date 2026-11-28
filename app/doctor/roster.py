@@ -83,7 +83,7 @@ async def roster(principal: Principal = Depends(doctor), session: AsyncSession =
                         "vitals": {}, "adherence_7d": None, "open_flags": None})
     out.sort(key=lambda r: (not r["access"]["active"], (r["name"] or "").lower()))
     await session.commit()
-    return ok(out, {"note": "Numbers come from the patient's connected devices and logs. They are shown only while access is active. Decision support only, synthetic data."})
+    return ok(out, {"note": "Numbers come from the patient's connected devices and logs. They are shown only while access is active."})
 
 
 @router.get("/patients/{patient_id}/monitoring")
@@ -100,7 +100,7 @@ async def monitoring(patient_id: str, principal: Principal = Depends(doctor), se
                        "latest": _vital(vs[-1]), "points": [{"measured_at": v.measured_at, "value": v.value, "value2": v.value2, "flag": flag(v.type, v.value, v.value2)} for v in vs]})
     last = max((v.measured_at for v in rows), default=None)
     await session.commit()
-    return ok({"patient_id": p.id, "days": WINDOW, "last_synced_at": last, "series": series}, {"note": "Readings from the patient's devices and logs. Flags are range markers, not a diagnosis."})
+    return ok({"patient_id": p.id, "days": WINDOW, "last_synced_at": last, "series": series}, {"note": "Readings from the patient's devices and logs. Flags are range markers."})
 
 
 ONLINE_FOR = timedelta(minutes=5)

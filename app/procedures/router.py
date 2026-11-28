@@ -135,7 +135,7 @@ async def pending(principal: Principal = Depends(require_role("patient")), sessi
     rows = (await session.scalars(select(PatientFlag).where(PatientFlag.patient_id == p.id, PatientFlag.answer.is_(None)).order_by(PatientFlag.created_at.desc()).limit(20))).all()
     await session.commit()
     return ok([{"id": r.id, "procedure": r.procedure, "question": r.question, "question_local": r.question_local, "language": r.language, "created_at": r.created_at} for r in rows],
-              {"note": "Your doctor is checking your record before a procedure. Your answers help keep you safe. Decision support only."})
+              {"note": "Your doctor is checking your record before a procedure. Your answers help keep you safe."})
 
 
 @router.post("/patients/me/flags/{flag_id}")

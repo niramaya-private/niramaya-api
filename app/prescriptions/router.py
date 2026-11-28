@@ -194,6 +194,7 @@ async def void(rx_id: str, body: VoidIn, principal: Principal = Depends(doctor),
     if rx.status == "voided":
         raise Conflict("PRESCRIPTION_VOIDED", "This prescription is already voided.")
     rx.status, rx.voided_at, rx.void_reason = "voided", utcnow(), body.reason.strip()
+    await service.retract_from_medicines(session, rx, items)
     await careplan.void_items(session, rx.id)
     await visit_agent.void_for(session, rx.id)
     add_audit(session, "prescription.void", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="prescription",

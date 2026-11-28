@@ -127,6 +127,21 @@ async def apply_to_medicines(session: AsyncSession, rx: Prescription, items: lis
                                    instructions=(i.instructions or "")[:300] or None, source="doctor"))
 
 
+async def retract_from_medicines(session: AsyncSession, rx: Prescription, items: list[PrescriptionItem]) -> None:
+    """Voiding undoes what signing started: medicines this prescription added leave the active list. Medicines it stopped are not brought back."""
+    if not rx.signed_at:
+        return
+    now = utcnow()
+    started = [i for i in items if i.action == "start"]
+    active = (await session.scalars(select(Medication).where(
+        Medication.patient_id == rx.patient_id, Medication.status == "active", Medication.source == "doctor",
+        Medication.created_by_user_id == rx.doctor_user_id, Medication.created_at >= rx.signed_at, Medication.deleted_at.is_(None)))).all()
+    for m in active:
+        a = find_drug(m.generic_name or m.name)
+        if any((a and i.generic and a.generic == i.generic) or m.name.lower() == i.name.lower() for i in started):
+            m.status, m.stopped_at = "stopped", now
+
+
 def _instructions(m: dict) -> str | None:
     """The doctor's words, and the route when it is not the usual tablet by mouth."""
     parts = ["Take as needed." if m.get("prn") else None, "Ongoing." if m.get("ongoing") else None, f"Route: {m['route']}." if m.get("route") else None,

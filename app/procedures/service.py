@@ -124,7 +124,7 @@ async def present(session: AsyncSession, chk: ProcedureCheck) -> dict:
     open_stops = [f for f in findings if f["severity"] == "stop" and not (f["override"] and f["override"]["resolved"])]
     return {"id": chk.id, "consult_id": chk.consult_id, "procedure": chk.procedure, "summary": chk.summary, "findings": findings, "coverage": chk.coverage,
             "open_stops": len(open_stops), "can_proceed": not open_stops, "patient_asked": len(flags), "patient_answered": len(answers), "created_at": chk.created_at,
-            "engine": chk.engine, "notice": "Decision support only. These rules are a starting set and have not been reviewed by a clinician."}
+            "engine": chk.engine, "notice": "These rules are a starting set and have not been reviewed by a clinician."}
 
 
 async def override(session: AsyncSession, chk: ProcedureCheck, finding_key: str, reason: str, user: User) -> dict:

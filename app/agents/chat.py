@@ -85,7 +85,7 @@ async def turn(session: AsyncSession, ctx: Ctx, message: str, lang: str, history
     role, base = ctx.principal.role, {"disclaimer": DISCLAIMER, "language": "en", "machine_translated": False, "notes": [], "sources": [], "tool_calls": []}
     q = clean(message, 500)
     prior = next((h["content"] for h in reversed(history) if h["role"] == "user"), "")
-    routed_q = f"{prior} {q}" if len(q.split()) < 3 and prior else q
+    routed_q = (f"{prior} {q}" if len(q.split()) < 3 and prior else q) if role == "patient" else routing.follow_up_query(q, prior)
 
     if role == "patient" and is_emergency(q):  # fixed text, no tools and no model
         text, t = guard.msg(lang, "emergency"), lang != "en"  # fixed wording, already in 8 languages: no model and no translate call

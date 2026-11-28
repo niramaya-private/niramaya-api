@@ -1,7 +1,7 @@
 """Deterministic prescription safety checks. No model in the loop. See memory note dec-011-safety-engine.
 The dataset is illustrative, not clinical grade, and every result says so."""
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,6 +35,7 @@ class Alert:
     other: str | None = None
     requires_ack: bool = False
     blocks_signing: bool = False
+    also: tuple = ()  # the other sources (e.g. the kidney and the ckd trigger) that raised this same message
 
     @property
     def key(self) -> str:
@@ -42,7 +43,8 @@ class Alert:
 
     def as_dict(self) -> dict:
         return {"key": self.key, "code": self.code, "severity": self.severity, "drug": self.drug, "other": self.other,
-                "message": self.message, "requires_ack": self.requires_ack, "blocks_signing": self.blocks_signing}
+                "message": self.message, "requires_ack": self.requires_ack, "blocks_signing": self.blocks_signing,
+                "sources": [s for s in (self.other, *self.also) if s], "alias_keys": [f"{self.code}|{self.drug}|{s}" for s in self.also]}
 
 
 def dose_mg(text: str | None) -> float | None:
@@ -171,7 +173,14 @@ async def check(session: AsyncSession, patient_id, items: list[Item]) -> dict:
         alerts.append(_alert("TRIPLE_WHAMMY", "critical", "nsaid", "ACE inhibitor or ARB, an NSAID and a diuretic together can cause sudden kidney failure.", "acei/arb+diuretic"))
 
     uniq = {a.key: a for a in alerts}
-    ordered = sorted(uniq.values(), key=lambda a: (-RANK[a.severity], a.drug))
+    same: dict[tuple, Alert] = {}
+    for a in sorted(uniq.values(), key=lambda a: a.key):  # one pill per message: "ckd" and "kidney" both say the same sentence
+        first = same.get((a.code, a.drug, a.severity, a.message))
+        if first is None:
+            same[(a.code, a.drug, a.severity, a.message)] = a
+        else:
+            same[(a.code, a.drug, a.severity, a.message)] = replace(first, also=(*first.also, a.other or ""))
+    ordered = sorted(same.values(), key=lambda a: (-RANK[a.severity], a.drug))
     return {"alerts": [a.as_dict() for a in ordered], "engine": engine,
             "checked": [d.generic for d in new], "active": [d.generic for d in active], "coverage": coverage,
             "sources": ([{"name": "DDInter 2.0", "licence": "CC BY-NC-SA 4.0, non-commercial", "status": "public data, not reviewed", "url": "https://ddinter2.scbdd.com"}] if imported_used else []),

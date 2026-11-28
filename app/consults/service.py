@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.consults import diarize
 from app.consults.draftmerge import merge
+from app.consults.noise import is_noise
 from app.consults.extract import extract_segments
 from app.consults.translate import to_english
 from app.core.errors import AppError, Conflict, NotFound
@@ -156,7 +157,10 @@ async def transcribe_window(consult_id: uuid.UUID, flush: bool = False) -> int:
                 return 0
             await s.execute(delete(ConsultAudio).where(ConsultAudio.id.in_(ids)))  # keep text, not audio
             added = 0
-            if t.text:
+            if t.text and is_noise(t.text, c.language):
+                log.info("dropped a noise line from the microphone for consult %s", consult_id)
+                await s.commit()
+            elif t.text:
                 seg = await add_segment(s, c, t.text, speaker="unknown", source="audio", lang=t.language, engine=t.engine)
                 await s.commit()
                 await publish_segment(c, seg)
@@ -189,7 +193,7 @@ async def refresh_draft(consult_id: uuid.UUID, force: bool = False, final: bool 
                 return d.data
             lines, notices = await transcript_lines(s, consult_id)
             machine = await extract_segments(lines, model=final or force, notices=notices)
-            data = merge(d.data if d is not None else None, machine)  # the doctor's edits and removals survive a refresh
+            data = merge(d.data if d is not None else None, machine, {x["seq"] for x in lines if x["text"].strip()})  # the doctor's edits and removals survive a refresh
             if d is None:
                 d = ConsultDraft(consult_id=consult_id, data=data)
                 s.add(d)

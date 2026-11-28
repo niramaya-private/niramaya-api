@@ -88,9 +88,46 @@ def after_edit(old: dict | None, new: dict, touched: list[str] | None = None) ->
     return _refresh_review(out)
 
 
-def merge(current: dict | None, machine: dict) -> dict:
-    """The machine re-read the transcript. Keep what the doctor owns, hide what they removed, take the rest from the machine."""
+def _is_model(engine: str | None) -> bool:
+    return bool(engine) and engine != "doctor" and not engine.startswith("rules")
+
+
+def keep_model_items(cur: dict, machine: dict, live_seqs: set[int]) -> dict:
+    """The free rule reader re-read the transcript after the language model had. The rules see less, so they must not wipe what the
+    model found: an item the model extracted stays while a transcript line behind it still exists, and a field the rules left empty keeps
+    the model's value. Where the rules did read a value from a later line (a new dose), the rules win."""
+    out = copy.deepcopy(machine)
+    out["sources"] = copy.deepcopy(machine.get("sources") or {})
+    cur_src = cur.get("sources") or {}
+    for sec in (*TEXT, "medicines", "procedures"):
+        new = _index(out, sec)
+        for k, old in _index(cur, sec).items():
+            seqs = (cur_src.get(sec) or {}).get(k) or []
+            alive = [s for s in seqs if s in live_seqs]
+            if k in new:
+                if sec == "medicines":
+                    for f in MED_FIELDS:
+                        if new[k].get(f) in (None, "", []) and old.get(f) not in (None, "", []):
+                            new[k][f] = old[f]
+                continue
+            if alive:  # its transcript line is still there, so the item is still supported
+                out.setdefault(sec, []).append(old)
+                out["sources"].setdefault(sec, {})[k] = alive
+    if not out.get("follow_up_days") and cur.get("follow_up_days") and any(s in live_seqs for s in (cur_src.get("follow_up") or {}).get("follow_up") or []):
+        out["follow_up_days"] = cur["follow_up_days"]
+        out["sources"].setdefault("follow_up", {})["follow_up"] = [s for s in cur_src["follow_up"]["follow_up"] if s in live_seqs]
+    out["engine"] = cur.get("engine")
+    return out
+
+
+def merge(current: dict | None, machine: dict, live_seqs: set[int] | None = None) -> dict:
+    """The machine re-read the transcript. Keep what the doctor owns, hide what they removed, take the rest from the machine.
+    A rules only re-read never wipes what the model had already extracted (see keep_model_items)."""
     cur = current or {}
+    if live_seqs is not None and _is_model(cur.get("engine")) and str(machine.get("engine", "")).startswith("rules"):
+        notices = machine.get("notices") or []
+        machine = keep_model_items(cur, machine, live_seqs)
+        machine["notices"] = notices
     owned, dismissed = set(cur.get("owned") or []), set(cur.get("dismissed") or [])
     out = copy.deepcopy(machine)
     out["sources"] = copy.deepcopy(machine.get("sources") or {})

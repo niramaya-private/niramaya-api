@@ -20,6 +20,18 @@ def has(q: str, words) -> bool:
     return any(re.search(rf"\b{re.escape(w)}\b", q) for w in words)
 
 
+REFERS_BACK = re.compile(r"\b(those|these|that|them|it|same|both|again|combination|above|earlier|previous)\b", re.I)
+OWN_DAY = ["my day", "my schedule", "my clinic", "my morning", "my afternoon", "day so far"]
+DAY_WORDS = [*OWN_DAY, "today", "so far"]
+SUMMARY_WORDS = ["summary", "summarise", "summarize", "overview", "recap", "how is", "how's", "what happened", "what is left", "what's left", "status"]
+
+
+def follow_up_query(q: str, prior: str) -> str:
+    """A very short follow up borrows the last question only when it points back at it ("those drugs", "again"). Otherwise the current
+    message alone decides, so "thanks" or an unrelated question never inherits the medicines of an earlier safety check."""
+    return f"{prior} {q}" if prior and len(q.split()) < 3 and REFERS_BACK.search(q) else q
+
+
 def patient_plan(message: str) -> list[tuple[str, dict]]:
     q = message.lower()
     plan: list[tuple[str, dict]] = []
@@ -85,6 +97,10 @@ async def doctor_plan(ctx: Ctx, message: str, patient_id: str | None, consult_id
             return [], why or "There is no consult with a planned procedure for this patient. Set the plan on the consult first, then ask again."
         plan.append(("procedure_check", {"consult_id": cid}))
         return plan, None
+    if has(q, SUMMARY_WORDS) and (has(q, OWN_DAY) or (has(q, DAY_WORDS) and not patient_id and not consult_id)):
+        named_patient = [u for _p, u, _g in await granted(ctx) if u.name and u.name.lower() in q]
+        if not named_patient:  # about the doctor's own day, not about a patient: use the doctor's own data
+            return [("my_day", {}), ("results_waiting", {})], None
     drugs = [d.generic for d, *_ in scan_text(message)]
     if has(q, ["draft", "prescribe", "add", "order", "start"]) and drugs and not has(q, ["interact", "interaction"]):
         pid, why = await resolve_patient(ctx, message, patient_id)

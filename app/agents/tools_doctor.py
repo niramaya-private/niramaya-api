@@ -1,6 +1,7 @@
 """Doctor tools. Every one that names a patient goes through authorize(), so no grant means no data. The engines decide, this layer only quotes them."""
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -8,7 +9,7 @@ from sqlalchemy import func, select
 from app.agents import brief
 from app.agents.toolkit import Ctx, Fact, ToolResult, clean, tool
 from app.db import utcnow
-from app.models import AccessGrant, AgentAction, LabResult, Patient, Prescription, User
+from app.models import AccessGrant, AgentAction, Appointment, Consult, LabResult, Patient, PatientMessage, Prescription, User
 from app.patients.access import authorize
 from app.core.errors import ValidationError
 from app.procedures import service as proc_service
@@ -175,3 +176,25 @@ async def draft_order(ctx: Ctx, a: DraftIn) -> ToolResult:
 def card_of(a: AgentAction) -> dict:
     return {"id": str(a.id), "summary": a.summary, "will_change": a.will_change, "expires_at": a.expires_at, "status": a.status, "undo_seconds": 5,
             "note": "Staged only. Confirm to apply. You can undo for 5 seconds after."}
+
+
+@tool("my_day", "The doctor's own day: consults, appointments, lab values waiting and unsent patient messages. Counts only, no patient is named.", "doctor", NoneIn)
+async def my_day(ctx: Ctx, a: NoneIn) -> ToolResult:
+    tz = ZoneInfo("Asia/Kolkata")
+    start = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    end, me = start + timedelta(days=1), ctx.principal.user_id
+    count = lambda *cond: ctx.session.scalar(select(func.count()).select_from(cond[0]).where(*cond[1:]))  # noqa: E731
+    consults = await count(Consult, Consult.doctor_user_id == me, Consult.started_at >= start, Consult.started_at < end) or 0
+    active = await count(Consult, Consult.doctor_user_id == me, Consult.status == "active") or 0
+    appts = (await ctx.session.scalars(select(Appointment).where(Appointment.doctor_user_id == me, Appointment.starts_at >= start, Appointment.starts_at < end,
+                                                               Appointment.status != "cancelled").order_by(Appointment.starts_at))).all()
+    done = sum(1 for x in appts if x.status in ("done", "checked_in"))
+    unsent = await count(PatientMessage, PatientMessage.doctor_user_id == me, PatientMessage.status == "draft") or 0
+    waiting = 0
+    for p, _u, _g in await granted(ctx):
+        waiting += await count(LabResult, LabResult.patient_id == p.id, LabResult.status == "draft") or 0
+    nxt = next((x for x in appts if x.status == "booked" and x.starts_at > datetime.now(tz)), None)
+    lines = [f"Consults started today: {consults}" + (f", {active} still open" if active else "") + ".",
+             f"Appointments today: {len(appts)}, {done} seen" + (f", next at {nxt.starts_at.astimezone(tz).strftime('%H:%M')}" if nxt else "") + ".",
+             f"Lab values waiting for your review: {waiting}.", f"Patient messages drafted and not sent: {unsent}."]
+    return ToolResult([Fact.of(x, "doctor_day", me, "Your day") for x in lines])

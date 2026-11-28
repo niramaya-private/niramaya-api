@@ -135,7 +135,7 @@ def _extractive(r: Run) -> list[tuple[str, list[int]]]:
 
 async def _offline(r: Run, q: str, body, history: list[dict]) -> AsyncIterator[dict]:
     prior = next((h["content"] for h in reversed(history) if h["role"] == "user"), "")
-    rq = f"{prior} {q}" if len(q.split()) < 3 and prior else q
+    rq = routing.follow_up_query(q, prior)
     plan, problem = await routing.doctor_extra_plan(r.ctx, rq, body.patient_id)
     if plan is None:
         plan, problem = await routing.doctor_plan(r.ctx, rq, body.patient_id, body.consult_id)

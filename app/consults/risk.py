@@ -89,8 +89,9 @@ async def medicine_flags(session: AsyncSession, patient: Patient, data: dict) ->
         sev = "not_checked" if a["code"] == "UNKNOWN_DRUG" else SEV[a["severity"]]
         f = _flag(f"med:{a['key']}", sev, a["message"], f"{a['drug']}" + (f" with {a['other']}" if a.get("other") else ""), subject=a["drug"].lower(), kind="medicine",
                   rule=a["code"], reason=a["requires_ack"], extra={"blocks_signing": a["blocks_signing"], "drug": a["drug"], "other": a.get("other")})
-        if a["key"] in acks:
-            f["override"] = {"reason": acks[a["key"]], "approval": None, "resolved": True}
+        hit = next((k for k in (a["key"], *a.get("alias_keys", [])) if k in acks), None)
+        if hit:
+            f["override"] = {"reason": acks[hit], "approval": None, "resolved": True}
         out.append(f)
     return out, res
 

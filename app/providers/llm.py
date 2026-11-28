@@ -57,10 +57,21 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, system: st
     return LLMResult(provider="fake")
 
 
+def _wire(messages: list[dict]) -> list[dict]:
+    """Assistant turns carry our own tool call shape {id, name, args}; the chat API wants {id, type, function: {name, arguments}}."""
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls")
+        if calls and "function" not in calls[0]:
+            m = {**m, "tool_calls": [{"id": c["id"], "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c.get("args") or {})}} for c in calls]}
+        out.append(m)
+    return out
+
+
 async def _openrouter(messages, tools, system, web) -> LLMResult:
     s = get_settings()
     body: dict = {"model": s.openrouter_model, "temperature": 0, "max_tokens": s.llm_max_tokens,
-                  "messages": ([{"role": "system", "content": system}] if system else []) + messages}
+                  "messages": ([{"role": "system", "content": system}] if system else []) + _wire(messages)}
     if tools:
         body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}} for t in tools]
     if web:

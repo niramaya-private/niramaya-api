@@ -26,7 +26,7 @@ from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS
 from app.procedures.rules import HOLD_IDS, MAX_LAB_AGE_DAYS
 from app.privacy.erasure import purge_derived
 from app.providers import openrouter
-from app.models import (AccessGrant, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
+from app.models import (AccessGrant, AgentAction, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
 router = APIRouter(prefix="/api/admin", tags=["admin-ops"])
@@ -361,6 +361,21 @@ async def system(principal: Principal = Depends(admin_only())):
     s = get_settings()
     return ok({"version": VERSION, "env": s.env, "postgres": await ping(pg), "neo4j": await ping(graph.ping), "storage": await ping(storage.ping),
                "providers": {"openrouter": openrouter.status(), "sarvam": bool(s.sarvam_api_key), "tts": "sarvam"}})
+
+
+@router.get("/agent/health")
+async def agent_health(principal: Principal = Depends(admin_only())):
+    """Whether the assistant's providers are configured and how the model circuit breaker stands. No secrets, no patient data."""
+    s, st = get_settings(), openrouter.status()
+    return ok({"model_configured": st["configured"], "breaker": st["breaker"], "chat_model": st["models"]["chat"], "embedding_model": st["models"]["embeddings"],
+               "speech_configured": bool(s.sarvam_api_key)})
+
+
+@router.get("/agent/interactions")
+async def agent_interactions(limit: int = Query(10, ge=1, le=50), principal: Principal = Depends(admin_only()), session: AsyncSession = Depends(get_session)):
+    """The latest changes the assistant proposed, by kind and outcome only: no patient and no content."""
+    rows = (await session.scalars(select(AgentAction).order_by(AgentAction.created_at.desc()).limit(limit))).all()
+    return ok([{"id": str(r.id), "kind": r.kind, "status": r.status, "ts": r.created_at} for r in rows])
 
 
 # ---------- drug knowledge ----------

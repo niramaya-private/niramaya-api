@@ -38,7 +38,7 @@ class Settings(BaseSettings):
     openrouter_model: str = "google/gemini-2.5-flash"  # chat. Any OpenRouter model id; it must support tool calling for the tool loop
     openrouter_ocr_model: str = "google/gemini-2.5-flash"  # lab report reading. Must accept images and PDFs
     openrouter_embed_model: str = "openai/text-embedding-3-small"  # must honour `dimensions`: vectors are 256 wide. Changing it needs a full reindex
-    llm_max_tokens: int = 4000  # cap on one reply. Without a cap OpenRouter reserves the model maximum and refuses (HTTP 402) when the key limit is small
+    llm_max_tokens: int = 1024  # cap on one reply. Without a cap OpenRouter reserves the model maximum and refuses (HTTP 402) when the key limit is small
     llm_timeout_s: float = 30.0  # read timeout of one model call
     llm_cache_s: int = 120  # identical model calls inside this window are answered from memory (0 turns it off)
     agent_log_days: int = 365  # how long the agent interaction log keeps rows (0 keeps them forever)

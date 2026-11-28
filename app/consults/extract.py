@@ -249,6 +249,15 @@ def drop_unsupported(d: dict) -> dict:
     for sec in ("complaints", "history", "examination", "diagnosis", "advice", "tests"):
         d[sec] = [x for x in d[sec] if src.get(sec, {}).get(ikey(x))]
     d["medicines"] = [m for m in d["medicines"] if src["medicines"].get(ikey(m.get("generic") or m["name"]))]
+    # One line per medicine: the model sometimes lists a brand and its generic as two lines. Keep the first and fill its blanks from the rest.
+    merged: dict[str, dict] = {}
+    for m in d["medicines"]:
+        k = ikey(m.get("generic") or m["name"])
+        if k in merged:
+            merged[k].update({f: v for f, v in m.items() if v not in (None, "", []) and merged[k].get(f) in (None, "", [])})
+        else:
+            merged[k] = m
+    d["medicines"] = list(merged.values())
     d["procedures"] = [p for p in d["procedures"] if src["procedures"].get(p.get("procedure_id") or ikey(p["name"]))]
     if d.get("follow_up_days") and not src.get("follow_up", {}).get("follow_up"):
         d["follow_up_days"] = None

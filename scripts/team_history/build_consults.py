@@ -6,7 +6,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app import storage
 from app.agents import visit as visit_agent
@@ -15,7 +15,7 @@ from app.config import get_settings
 from app.consults import wrapup
 from app.drugs.catalog import INTERACTIONS, find_drug, matches
 from app.kb.deid import deidentify
-from app.models import (AccessGrant, Appointment, CareItem, CaseMemory, Consult, ConsultDraft, Medication, PatientFlag, PatientMessage, Prescription, PrescriptionItem,
+from app.models import (AccessGrant, Appointment, CareItem, CaseMemory, Consult, ConsultDraft, Medication, PatientFlag, PatientMessage, Prescription, PrescriptionItem, StaffProfile,
                         ProcedureCheck, TranscriptSegment, VisitSummary)
 from app.prescriptions import pdf as rxpdf
 from app.prescriptions.labels import LABELS
@@ -220,8 +220,9 @@ async def consults(c, P, vit_rows: list[dict], labs: list[dict]) -> list[dict]:
 
     def render(rx, its, doc):
         view = SimpleNamespace(number=rx.number, signed_at=rx.signed_at, created_at=rx.created_at, advice=rx.advice, diagnosis=rx.diagnosis, follow_up_days=rx.follow_up_days)
-        return rxpdf.render(rx=view, items=its, patient=c.patient, patient_name=patient_name, doctor_name=doc.name, lang=rx_lang, translated_note=False)
+        return rxpdf.render(rx=view, items=its, patient=c.patient, patient_name=patient_name, doctor_name=doc.name, lang=rx_lang, translated_note=False, doctor_reg=regs.get(doc.id))
 
+    regs = {d.id: await s.scalar(select(StaffProfile.registration_no).where(StaffProfile.user_id == d.id)) for d in {r[2].id: r[2] for r in renders}.values()}
     pdfs_ = await asyncio.gather(*(asyncio.to_thread(render, *r) for r in renders))
     try:
         await asyncio.gather(*(asyncio.to_thread(storage.client().put_object, Bucket=get_settings().s3_bucket, Key=r[0].pdf_key, Body=b, ContentType="application/pdf") for r, b in zip(renders, pdfs_)))

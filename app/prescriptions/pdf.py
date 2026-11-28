@@ -2,13 +2,18 @@
 import base64
 import html
 import io
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
 
 import qrcode
 import qrcode.image.svg
 from weasyprint import HTML
 
+from app.prescriptions import pdftext
 from app.prescriptions.labels import label, schedule
+
+pdftext.install()
+IST = ZoneInfo("Asia/Kolkata")  # every date on a printed page is clinic time, never UTC
 
 CSS = """
 @page { size: A4; margin: 16mm 14mm 18mm 14mm; }
@@ -37,11 +42,15 @@ def _qr(text: str) -> str:
 def _age(dob: date | None) -> int | None:
     if not dob:
         return None
-    t = date.today()
+    t = datetime.now(IST).date()
     return t.year - dob.year - ((t.month, t.day) < (dob.month, dob.day))
 
 
-def render(*, rx, items, patient, patient_name: str, doctor_name: str, lang: str, translated_note: bool) -> bytes:
+def _ist(dt: datetime) -> datetime:
+    return (dt if dt.tzinfo else dt.replace(tzinfo=ZoneInfo("UTC"))).astimezone(IST)
+
+
+def render(*, rx, items, patient, patient_name: str, doctor_name: str, lang: str, translated_note: bool, doctor_reg: str | None = None) -> bytes:
     L = label(lang)
     e = html.escape
     age = _age(patient.date_of_birth)
@@ -53,13 +62,13 @@ def render(*, rx, items, patient, patient_name: str, doctor_name: str, lang: str
         f"{'<br><span class=small>' + e(i.instructions) + '</span>' if i.instructions else ''}</td></tr>" for i in start)
     stops = "".join(f"<tr class='stop'><td class='name'>{e(i.name)}</td></tr>" for i in stop)
     meta = [(L["patient"], e(patient_name)), (L["age"], L["years"].format(n=age) if age is not None else "-"),
-            (L["sex"], e(sex or "-")), (L["date"], (rx.signed_at or rx.created_at).strftime("%d %b %Y")),
+            (L["sex"], e(sex or "-")), (L["date"], _ist(rx.signed_at or rx.created_at).strftime("%d %b %Y")),
             (L["number"], e(rx.number or "DRAFT")), (L["doctor"], e(doctor_name))]
     advice = "".join(f"<li>{e(a)}</li>" for a in (rx.advice or []))
     diag = ", ".join(e(d) for d in (rx.diagnosis or []))
     body = f"""<html><head><meta charset='utf-8'><style>{CSS}</style></head><body>
 <header><div><h1>{e(L['title'])}</h1><div class='clinic'>Niramaya Clinic (demo) &middot; OPD</div></div>
-<div class='clinic' style='text-align:right'>{e(doctor_name)}<br>Reg. DEMO-0001</div></header>
+<div class='clinic' style='text-align:right'>{e(doctor_name)}{'<br>Reg. ' + e(doctor_reg) if doctor_reg else ''}</div></header>
 <div class='meta'>{''.join(f"<div><span class='k'>{k}</span><br>{v}</div>" for k, v in meta)}</div>
 {f"<h2>{e(L['diagnosis'])}</h2><div>{diag}</div>" if diag else ""}
 <h2><span class='rx'>&#8478;</span>{e(L['medicines'])}</h2>

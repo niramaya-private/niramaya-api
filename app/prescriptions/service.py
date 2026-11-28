@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.core.errors import AppError, Conflict, DependencyUnavailable, NotFound
 from app.db import utcnow
 from app.drugs.catalog import find_drug
-from app.models import Medication, Patient, Prescription, PrescriptionItem, User
+from app.models import Medication, Patient, Prescription, PrescriptionItem, StaffProfile, User
 from app.prescriptions import pdf
 from app.providers import speech
 from app.safety import engine
@@ -66,6 +66,7 @@ async def check(session: AsyncSession, rx: Prescription, items: list[Prescriptio
 async def make_pdf(session: AsyncSession, rx: Prescription, items: list[PrescriptionItem], lang: str) -> bytes:
     patient = await session.get(Patient, rx.patient_id)
     pu, du = await session.get(User, patient.user_id), await session.get(User, rx.doctor_user_id)
+    reg = await session.scalar(select(StaffProfile.registration_no).where(StaffProfile.user_id == rx.doctor_user_id))
     advice, translated = list(rx.advice or []), False
     if lang != "en" and advice:  # translate free text notes when a provider is configured, otherwise show as written
         out = [await speech.translate(a, "en", lang) for a in advice]
@@ -74,7 +75,7 @@ async def make_pdf(session: AsyncSession, rx: Prescription, items: list[Prescrip
                           "diagnosis": rx.diagnosis, "follow_up_days": rx.follow_up_days})
     try:
         return await asyncio.to_thread(pdf.render, rx=view, items=items, patient=patient, patient_name=pu.name or "Patient",
-                                       doctor_name=du.name or "Doctor", lang=lang, translated_note=translated)
+                                       doctor_name=du.name or "Doctor", lang=lang, translated_note=translated, doctor_reg=reg)
     except Exception as exc:
         raise DependencyUnavailable("PDF_UNAVAILABLE", "The PDF could not be made. Try again.") from exc
 
@@ -89,7 +90,10 @@ async def sign(session: AsyncSession, rx: Prescription, items: list[Prescription
     if blocked:
         raise AppError("PRESCRIPTION_INCOMPLETE", "Some medicines are missing a dose or how often to take them.",
                        [{"drug": a["drug"], "message": a["message"]} for a in blocked], status=422)
-    missing = [a for a in result["alerts"] if a["requires_ack"] and len((acks.get(a["key"]) or "").strip()) < 5]
+    def reason(a: dict) -> str:  # an ack given under a merged twin of the same message counts
+        return next((acks[k] for k in (a["key"], *a.get("alias_keys", [])) if (acks.get(k) or "").strip()), "")
+
+    missing = [a for a in result["alerts"] if a["requires_ack"] and len(reason(a).strip()) < 5]
     if missing:
         raise AppError("SAFETY_ACK_REQUIRED", "Critical safety alerts need a written reason from the doctor before signing.",
                        [{"key": a["key"], "drug": a["drug"], "message": a["message"]} for a in missing], status=409)
@@ -97,7 +101,7 @@ async def sign(session: AsyncSession, rx: Prescription, items: list[Prescription
     now = utcnow()
     rx.number, rx.status, rx.signed_at, rx.updated_at = f"NIR-{now.year}-{n:06d}", "signed", now, now
     rx.alerts = result["alerts"]
-    rx.acknowledgements = {a["key"]: acks[a["key"]].strip() for a in result["alerts"] if a["key"] in acks}
+    rx.acknowledgements = {a["key"]: reason(a).strip() for a in result["alerts"] if reason(a)}
     data = await make_pdf(session, rx, items, rx.language)
     key = f"patients/{rx.patient_id}/prescriptions/{rx.id}.pdf"
     try:

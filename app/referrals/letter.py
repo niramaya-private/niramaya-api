@@ -1,9 +1,14 @@
 """Referral letter PDF, English or Hindi. WeasyPrint like the prescription. The note is printed as the doctor wrote it."""
 import html
+from zoneinfo import ZoneInfo
 
 from weasyprint import HTML
 
+from app.prescriptions import pdftext
 from app.referrals.models import Referral
+
+pdftext.install()
+IST = ZoneInfo("Asia/Kolkata")
 
 L = {
     "en": {"title": "Referral letter", "date": "Date", "patient": "Patient", "from": "Referring doctor", "to": "Referred to", "urgency": "Urgency",
@@ -22,7 +27,7 @@ CSS = ("@page{size:A4;margin:18mm 16mm}body{font-family:'Noto Sans','Noto Sans D
 
 def render(ref: Referral, *, lang: str, patient_name: str, from_name: str, to_name: str) -> bytes:
     t, e = L[lang], html.escape
-    rows = [(t["date"], ref.created_at.strftime("%d %b %Y")), (t["patient"], patient_name), (t["from"], from_name),
+    rows = [(t["date"], ref.created_at.astimezone(IST).strftime("%d %b %Y")), (t["patient"], patient_name), (t["from"], from_name),
             (t["to"], to_name + (f" ({ref.ext_specialty})" if ref.ext_specialty else "")), (t["urgency"], t["u"].get(ref.urgency, ref.urgency)),
             (t["reason"], ref.reason), (t["note"], ref.note),
             (t["attach"], ", ".join(a["label"] for a in ref.attachments or []) or t["none"])]

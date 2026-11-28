@@ -50,6 +50,20 @@ FREQ = [
     (re.compile(r"\b(at night|bedtime|hs|0-0-1|night)\b", re.I), ["21:00"]),
     (re.compile(r"\b(once|od|1-0-0|once a day|daily|every morning|morning)\b", re.I), ["08:00"]),
 ]
+N_TIMES = re.compile(r"\b(\d{1,2})\s*times\b(?!\s*(?:a|per|each|every)\s*(?:week|month))", re.I)
+
+
+def times_for(n: int) -> list[str]:
+    """Clock times for n doses a day. Up to four are the usual slots, more are spread evenly from 07:00 to 22:00."""
+    fixed = {1: ["08:00"], 2: ["08:00", "20:00"], 3: ["08:00", "14:00", "20:00"], 4: ["07:00", "12:00", "17:00", "22:00"]}
+    if n in fixed:
+        return fixed[n]
+    if 5 <= n <= 8:
+        step = 15 * 60 / (n - 1)
+        return [f"{(420 + round(i * step)) // 60:02d}:{(420 + round(i * step)) % 60:02d}" for i in range(n)]
+    return []
+
+
 FOOD = [(re.compile(r"after (?:food|meals?)", re.I), "after_food"), (re.compile(r"before (?:food|meals?)", re.I), "before_food"),
         (re.compile(r"(?:with|during) (?:food|meals?)", re.I), "with_food"), (re.compile(r"empty stomach", re.I), "empty_stomach")]
 
@@ -114,14 +128,18 @@ def extract_rules(text: str) -> dict:
             if STOP.search(s[max(0, a - 25):a + 5]):
                 item["action"] = "stop"
             m = DOSE.search(seg)
-            if m and not item["dose_text"]:
+            if m:  # a later line for the same medicine is the doctor changing it: the later dose wins
                 item["dose_text"] = f"{m.group(1)} {m.group(2).lower()}"
-            for pat, times in FREQ:
-                if pat.search(seg) or (i == len(found) - 1 and pat.search(s)):
-                    item["times"] = item["times"] or times
-                    break
+            n = N_TIMES.search(seg) or (N_TIMES.search(s) if i == len(found) - 1 else None)
+            if n and times_for(int(n.group(1))):
+                item["times"] = times_for(int(n.group(1)))
+            else:
+                for pat, times in FREQ:
+                    if pat.search(seg) or (i == len(found) - 1 and pat.search(s)):
+                        item["times"] = times
+                        break
             m = DURATION.search(seg) or (DURATION.search(s) if len(found) == 1 else None)
-            if m and not item["duration_days"]:
+            if m:
                 n, u = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
                 item["duration_days"] = _days(int(n), u)
             for pat, label in FOOD:

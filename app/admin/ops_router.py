@@ -360,7 +360,7 @@ async def system(principal: Principal = Depends(admin_only())):
             await c.execute(text("SELECT 1"))
     s = get_settings()
     return ok({"version": VERSION, "env": s.env, "postgres": await ping(pg), "neo4j": await ping(graph.ping), "storage": await ping(storage.ping),
-               "providers": {"openrouter": openrouter.status(), "sarvam": bool(s.sarvam_api_key), "cartesia": bool(s.cartesia_api_key), "tts": s.tts_provider}})
+               "providers": {"openrouter": openrouter.status(), "sarvam": bool(s.sarvam_api_key), "tts": "sarvam"}})
 
 
 # ---------- drug knowledge ----------

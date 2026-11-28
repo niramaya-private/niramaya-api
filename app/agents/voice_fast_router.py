@@ -36,7 +36,7 @@ async def warm(principal: Principal = Depends(doctor)):
 @router.post("/speak/stream")
 async def speak_stream(body: SpeakIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     """Reads one short text aloud as raw PCM (16 bit, mono, little endian) that starts arriving with the first audio from the provider, not after it is all made.
-    The sample rate is in X-Sample-Rate (24000 from Cartesia). The web app plays the chunks as they arrive and queues the next sentence behind them."""
+    The sample rate is in X-Sample-Rate. The web app plays the chunks as they arrive and queues the next sentence behind them."""
     rate(principal.user_id, "speak", SPEAK_LIMIT)
     text = body.text[:MAX_SPEAK]
     language = body.language if body.language in LANGUAGES else speech.guess_language(text)

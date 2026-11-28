@@ -61,7 +61,7 @@ async def _model_answer(question: str, facts: list[Chunk]) -> list[dict] | None:
     prompt = ("Answer the patient's question using ONLY these numbered facts. Write short plain sentences. Every sentence "
               "must list the fact numbers it uses. Do not add anything that is not in the facts. If the facts do not answer the question, return no sentences.\n\n"
               f"Facts:\n{numbered}\n\nQuestion: {question}")
-    body = {"model": get_settings().openrouter_model, "temperature": 0, "messages": [{"role": "user", "content": prompt}],
+    body = {"model": get_settings().openrouter_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens, "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": _ANSWER_SCHEMA}}}
     try:
         data = await openrouter.post("/chat/completions", body, timeout=45)

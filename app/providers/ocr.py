@@ -67,7 +67,7 @@ def _file_part(data: bytes, mime: str) -> dict:
 
 
 async def _openrouter(data: bytes, mime: str) -> list[LabDraft]:
-    body = {"model": get_settings().openrouter_ocr_model, "temperature": 0,
+    body = {"model": get_settings().openrouter_ocr_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens,
             "messages": [{"role": "user", "content": [{"type": "text", "text": _PROMPT}, _file_part(data, mime)]}],
             "response_format": {"type": "json_schema", "json_schema": {"name": "lab_results", "strict": True, "schema": _SCHEMA}}}
     try:

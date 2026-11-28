@@ -135,7 +135,7 @@ class SpeakIn(BaseModel):
 
 @router.post("/speak")
 async def speak(body: SpeakIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
-    """Reads the text aloud. The text is sent to the speech provider (Cartesia or Sarvam) when a key is set, so the web page keeps this off by default.
+    """Reads the text aloud. The text is sent to the speech provider (Sarvam) when a key is set, so the web page keeps this off by default.
     Returns the audio bytes (audio/wav). X-Simulated: 1 means the offline stand-in tone voice was used."""
     rate(principal.user_id, "speak", SPEAK_LIMIT)
     text = body.text[:MAX_SPEAK]

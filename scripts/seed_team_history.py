@@ -15,7 +15,7 @@ import os
 import sys
 
 if "--use-keys" not in sys.argv:  # the owner asked not to burn provider credits: the offline fakes answer instead
-    for k in ("GEMINI_API_KEY", "SARVAM_API_KEY", "OPENROUTER_API_KEY", "CARTESIA_API_KEY"):
+    for k in ("SARVAM_API_KEY", "OPENROUTER_API_KEY"):
         os.environ[k] = ""
 os.environ["RESEND_API_KEY"] = ""  # nothing here may send mail
 

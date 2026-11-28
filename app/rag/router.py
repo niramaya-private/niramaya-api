@@ -1,6 +1,7 @@
 import base64
 import io
 import json
+import re
 import time
 import wave
 from collections import defaultdict, deque
@@ -60,13 +61,19 @@ def _sse(ev: dict) -> str:
     return f"event: {ev['type']}\ndata: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
 
 
+ASKED_FOR_ENGLISH = re.compile(r"\b(in english|english (?:please|only)|answer in english|reply in english|speak english)\b", re.I)
+
+
 def _resolve_language(question: str, chosen: str, preferred: str | None) -> str:
-    """auto: read the script of the question. Devanagari is Hindi or Marathi, so the profile language breaks the tie."""
+    """auto: read the script of the question. Devanagari is Hindi or Marathi, so the profile language breaks the tie.
+    A question in Latin script (English or romanised Hindi) is answered in the profile language, unless the patient asked for English."""
     if chosen != "auto":
         return chosen
     g = speech.guess_language(question)
     if g == "hi" and preferred == "mr":
         return "mr"
+    if g == "en" and preferred in LANGUAGES and preferred != "en" and not ASKED_FOR_ENGLISH.search(question):
+        return preferred
     return g
 
 

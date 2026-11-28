@@ -1,0 +1,82 @@
+"""One small OpenRouter client shared by chat, OCR and embeddings, with a circuit breaker.
+
+Every model call in the API goes through post(). The key travels in a header only and is never logged, request bodies are never logged.
+Three failures in a row (5xx, 429, 402 or network) open the breaker for BREAKER_OPEN_S seconds: calls then fail fast with code OPEN
+instead of waiting on a provider that is down. A success closes it. 400 class errors other than 402 and 429 do not count."""
+import logging
+import time
+
+import httpx
+
+from app.config import get_settings
+
+log = logging.getLogger("niramaya.openrouter")
+BREAKER_FAILS = 3
+BREAKER_OPEN_S = 30.0
+_state = {"fails": 0, "open_until": 0.0}
+
+
+class OpenRouterError(Exception):
+    """code is one of OPEN, QUOTA, KEY_REJECTED, HTTP, NETWORK, BAD_RESPONSE."""
+
+    def __init__(self, code: str, status: int | None = None):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def configured() -> bool:
+    """True when a model key is set. The single check every feature uses."""
+    return bool(get_settings().openrouter_api_key)
+
+
+def breaker_state() -> str:
+    if time.monotonic() < _state["open_until"]:
+        return "open"
+    return "closed" if _state["fails"] < BREAKER_FAILS else "half-open"
+
+
+def _record(ok: bool) -> None:
+    if ok:
+        _state["fails"] = 0
+        return
+    _state["fails"] += 1
+    if _state["fails"] >= BREAKER_FAILS:
+        _state["open_until"] = time.monotonic() + BREAKER_OPEN_S
+
+
+def reset() -> None:
+    _state.update(fails=0, open_until=0.0)
+
+
+def status() -> dict:
+    s = get_settings()
+    return {"configured": configured(), "breaker": breaker_state(), "base_url": s.openrouter_base_url,
+            "models": {"chat": s.openrouter_model, "ocr": s.openrouter_ocr_model, "embeddings": s.openrouter_embed_model}}
+
+
+async def post(path: str, body: dict, timeout: float = 60) -> dict:
+    """POST to OpenRouter and return the JSON object. Raises OpenRouterError, never anything from httpx."""
+    s = get_settings()
+    if breaker_state() == "open":
+        raise OpenRouterError("OPEN")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as c:
+            r = await c.post(s.openrouter_base_url.rstrip("/") + path, json=body,
+                             headers={"Authorization": f"Bearer {s.openrouter_api_key}", "X-Title": "Niramaya"})
+        r.raise_for_status()
+        data = r.json()
+        if not isinstance(data, dict) or data.get("error"):
+            raise ValueError("error body")
+    except httpx.HTTPStatusError as exc:
+        st = exc.response.status_code
+        log.warning("openrouter %s failed: HTTP %s", path, st)
+        if st in (402, 429) or st >= 500:
+            _record(False)
+        code = "QUOTA" if st in (402, 429) else "KEY_REJECTED" if st in (401, 403) else "HTTP"
+        raise OpenRouterError(code, st) from exc
+    except (httpx.HTTPError, ValueError) as exc:
+        log.warning("openrouter %s failed: %s", path, type(exc).__name__)
+        _record(False)
+        raise OpenRouterError("NETWORK" if isinstance(exc, httpx.HTTPError) else "BAD_RESPONSE") from exc
+    _record(True)
+    return data

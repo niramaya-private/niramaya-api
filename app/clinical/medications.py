@@ -113,7 +113,10 @@ def slots_for(m: Medication, day: date) -> list[datetime]:
         return []
     if m.status == "stopped" and m.stopped_at and m.stopped_at.astimezone(TZ).date() < day:
         return []
-    return [datetime.combine(day, time.fromisoformat(t), tzinfo=TZ) for t in m.times]
+    slots = [datetime.combine(day, time.fromisoformat(t), tzinfo=TZ) for t in m.times]
+    if m.status == "stopped" and m.stopped_at:  # a medicine stopped or voided today has no more doses after that moment
+        slots = [s for s in slots if s < m.stopped_at]
+    return slots
 
 
 @router.get("/doses")

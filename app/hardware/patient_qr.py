@@ -31,7 +31,7 @@ class QrIn(BaseModel):
 
 
 def _svg(text: str) -> str:
-    img = qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=2)
+    img = qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage, box_size=10, border=4, error_correction=qrcode.constants.ERROR_CORRECT_H)
     buf = io.BytesIO()
     img.save(buf)
     return buf.getvalue().decode()
@@ -58,7 +58,7 @@ async def cancel_qr(principal: Principal = Depends(require_role("patient")),
 
 
 class ScanIn(BaseModel):
-    qr_string: str = Field(min_length=10, max_length=300)
+    qr_string: str = Field(min_length=1, max_length=300)
 
 
 @router.post("/desk/scan")

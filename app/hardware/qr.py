@@ -1,4 +1,3 @@
-import base64
 import hashlib
 import re
 import secrets
@@ -12,9 +11,12 @@ from app.core.errors import AppError
 from app.db import utcnow
 from app.models import AccessGrant, Patient, QrToken, User
 
-# New short form: NQ: plus 24 base32 characters (120 bits), 27 bytes so the QR is the smallest practical size and easy for a small camera.
-# The long form niramaya:patient:<token> from earlier versions still works.
-QR_RE = re.compile(r"^(?:niramaya:patient:([A-Za-z0-9_\-]{32,128})|NQ:([A-Z2-7]{24}))$")
+# Current form: NP1: plus 10 characters from an uppercase alphabet with no 0, O, 1 or I (50 bits). 14 characters in total,
+# so the QR is small (version 2, 25x25 modules at error correction H) and a small fixed focus camera can read it. The code is only valid for 10 minutes,
+# can only be used by a registered signed device or a signed in doctor, and is retired by the next code.
+# Older forms still work until they expire: NQ: plus 24 base32 characters, and niramaya:patient:<token>.
+SHORT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+QR_RE = re.compile(r"^(?:niramaya:patient:([A-Za-z0-9_\-]{32,128})|NQ:([A-Z2-7]{24})|NP1:([A-HJ-NP-Z2-9]{10}))$")
 SCAN_WINDOW_MIN = 10
 
 
@@ -25,11 +27,11 @@ def _hash(token: str) -> str:
 async def create_qr(session: AsyncSession, patient: Patient, scopes: list[str], grant_minutes: int) -> tuple[str, QrToken]:
     """One live QR per patient: making a new one retires the old one (and any access it already granted)."""
     await revoke_qr(session, patient.id)
-    token = base64.b32encode(secrets.token_bytes(15)).decode().rstrip("=")   # 24 characters, A to Z and 2 to 7
+    token = "".join(secrets.choice(SHORT_ALPHABET) for _ in range(10))
     row = QrToken(patient_id=patient.id, token_hash=_hash(token), scopes=scopes, grant_minutes=grant_minutes,
                   expires_at=utcnow() + timedelta(minutes=SCAN_WINDOW_MIN))
     session.add(row)
-    return f"NQ:{token}", row
+    return f"NP1:{token}", row
 
 
 async def revoke_qr(session: AsyncSession, patient_id: uuid.UUID) -> int:
@@ -45,10 +47,13 @@ async def revoke_qr(session: AsyncSession, patient_id: uuid.UUID) -> int:
 
 
 async def resolve_qr(session: AsyncSession, qr_string: str) -> tuple[QrToken, Patient, User]:
-    m = QR_RE.match((qr_string or "").strip())
+    text = (qr_string or "").strip()
+    if text[:4].upper() == "NP1:":
+        text = text.upper()   # a typed or pasted short code may be lower case
+    m = QR_RE.match(text)
     if not m:
         raise AppError("QR_INVALID", "That is not a Niramaya patient QR code.")
-    qr = await session.scalar(select(QrToken).where(QrToken.token_hash == _hash(m.group(1) or m.group(2))))
+    qr = await session.scalar(select(QrToken).where(QrToken.token_hash == _hash(m.group(1) or m.group(2) or m.group(3))))
     if qr is None:
         raise AppError("QR_INVALID", "That QR code is not recognised.")
     if qr.revoked_at is not None:

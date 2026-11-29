@@ -232,6 +232,10 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
                 else:
                     yield ev
             used_llm = True
+            if not r.facts:  # the model looked nothing up: let the deterministic planner search so a question with a known route is never refused for no reason
+                yield {"type": "step", "name": "provider", "detail": "the model made no lookup, so the rules based planner searched"}
+                async for ev in _offline(r, q, body, history):
+                    yield ev
             sentences, dropped = _sentences(text, r)
         except llm.LLMUnavailable as exc:
             note = f"The language model was unavailable ({exc.code}), so this answer comes from the rules based planner."
@@ -244,6 +248,12 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
     elif not sentences and r.facts:
         sentences = _extractive(r)
         note = "The model's own wording was dropped because it was not supported by the cited facts. These are the facts as found."
+    elif dropped and r.facts:  # some wording was dropped: add the facts no kept sentence cites, so the answer is not silently shorter than the record
+        cited = {i for _, ids in sentences for i in ids}
+        extra = [(x, ids) for x, ids in _extractive(r) if not set(ids) & cited][:6]
+        if extra:
+            sentences += extra
+            note = "Some of the model's wording was dropped because it was not supported by the record, so the remaining facts are listed as found."
     answer, sources = _finalize(r, sentences)
     if note:
         r.notes.append(note)

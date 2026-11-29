@@ -4,7 +4,7 @@ spoken by the patient (for orders), is dropped: the model may not invent. Medici
 import json
 
 from app.careplan.analytes import find_tests
-from app.consults.extract import drop_unsupported, ikey
+from app.consults.extract import drop_unsupported, guessed_patient, ikey
 from app.drugs.catalog import find_drug, scan_text
 from app.procedures import catalogue
 from app.providers import llm
@@ -12,6 +12,9 @@ from app.providers import llm
 SYSTEM = (
     "You are a clinical scribe. You read a numbered doctor and patient conversation (any Indian language or mixed) and reply with ONE JSON object and nothing else, "
     "all text in English. Use only what was said. Never invent a drug, dose, diagnosis, duration or procedure. Leave out anything not said. "
+    "Speaker labels come from a program that guesses and are often wrong, because one microphone hears both people. A line marked Unsure may be the doctor "
+    "giving an instruction or the patient speaking: decide from the words (take, give, start, stop, twice a day, after food, drink, avoid and test names are orders). "
+    "A medicine the doctor says the patient can take, or should take, is an order too, even when the dose is missing. A medicine order can be spread over several lines (the name, then how often, then food): list all of those lines. "
     "Every item must carry \"lines\": the line numbers it came from. Orders (medicines, diagnosis, advice, tests, procedures, follow up) come from the Doctor, "
     "complaints and history from the Patient. Shape: {\"complaints\":[{\"text\":\"\",\"lines\":[0]}],\"history\":[...],\"examination\":[...],\"diagnosis\":[...],"
     "\"advice\":[...],\"tests\":[...],\"procedures\":[{\"name\":\"\",\"lines\":[0]}],"
@@ -38,15 +41,16 @@ def _lines(item, valid: dict[int, dict], clinician_only: bool) -> list[int]:
     raw = item.get("lines") if isinstance(item, dict) else None
     out = [n for n in (raw or []) if isinstance(n, int) and n in valid]
     if clinician_only:
-        out = [n for n in out if valid[n]["speaker"] != "patient"]
+        out = [n for n in out if valid[n]["speaker"] != "patient" or guessed_patient(valid[n])]
     return out
 
 
 async def extract(segs: list[dict], rules: dict) -> dict:
     valid = {x["seq"]: x for x in segs if x["text"].strip()}
     who = {"doctor": "Doctor", "patient": "Patient"}
-    text = "\n".join(f"[{n}] {who.get(x['speaker'], 'Speaker')}: {x.get('orig') or x['text']}" for n, x in valid.items())  # the words as said
-    res = await llm.chat([{"role": "user", "content": text}], system=SYSTEM)
+    label = lambda x: "Unsure" if x["speaker"] == "unknown" or guessed_patient(x) else who.get(x["speaker"], "Unsure")
+    text = "\n".join(f"[{n}] {label(x)}: {x.get('orig') or x['text']}" for n, x in valid.items())  # the words as said
+    res = await llm.chat([{"role": "user", "content": text}], system=SYSTEM, max_tokens=6000)  # a long consult returns a long JSON, and thinking shares this budget
     j = _json(res.text)
     src: dict[str, dict[str, list[int]]] = {k: {} for k in ("complaints", "history", "examination", "diagnosis", "advice", "tests", "medicines", "procedures", "follow_up")}
     out: dict = {"complaints": [], "history": [], "examination": [], "diagnosis": [], "advice": [], "tests": [], "medicines": [], "procedures": [], "engine": res.provider}
@@ -75,7 +79,8 @@ async def extract(segs: list[dict], rules: dict) -> dict:
                 "food": m.get("food") if m.get("food") in FOODS else None, "action": "stop" if m.get("action") == "stop" else "start",
                 "route": (m.get("route") or "").strip() or None, "instructions": (m.get("instructions") or "").strip()[:300] or None,
                 "matched": d is not None, "source_text": "", "source_seqs": ls,
-                "needs_review": [k for k, v in (("dose", dose), ("frequency", n)) if not v] + ([] if d else ["unknown drug"])}
+                "needs_review": [k for k, v in (("dose", dose), ("frequency", n)) if not v] + ([] if d else ["unknown drug"])
+                + (["speaker_unverified"] if any(guessed_patient(valid[i]) for i in ls) else [])}
         out["medicines"].append(item)
         src["medicines"][ikey(item["generic"] or name)] = ls
     for r in rules["medicines"]:  # what the rule reader found and the model missed stays, with its own lines

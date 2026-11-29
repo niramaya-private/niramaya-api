@@ -49,7 +49,7 @@ def _or_fail(exc: Exception) -> LLMUnavailable:
     return LLMUnavailable("LLM_UNAVAILABLE", "The language model could not be reached.")
 
 
-async def chat(messages: list[dict], tools: list[dict] | None = None, system: str | None = None, web: bool = False) -> LLMResult:
+async def chat(messages: list[dict], tools: list[dict] | None = None, system: str | None = None, web: bool = False, max_tokens: int | None = None) -> LLMResult:
     """tools: [{name, description, parameters}] (JSON schema). Raises LLMUnavailable when a configured provider fails."""
     prov = provider_name()
     if prov == "gemini" and web:  # Google Search grounding is only offered on the native endpoint
@@ -59,7 +59,7 @@ async def chat(messages: list[dict], tools: list[dict] | None = None, system: st
             raise _or_fail(exc) from exc
         return LLMResult(text, [], "gemini", srcs)
     if prov == "gemini":
-        return await _gemini(messages, tools, system, web)
+        return await _gemini(messages, tools, system, web, max_tokens)
     return LLMResult(provider="fake")
 
 
@@ -74,9 +74,9 @@ def _wire(messages: list[dict]) -> list[dict]:
     return out
 
 
-async def _gemini(messages, tools, system, web) -> LLMResult:
+async def _gemini(messages, tools, system, web, max_tokens=None) -> LLMResult:
     s = get_settings()
-    body: dict = {"model": s.gemini_model, "temperature": 0, "max_tokens": s.llm_max_tokens,
+    body: dict = {"model": s.gemini_model, "temperature": 0, "max_tokens": max_tokens or s.llm_max_tokens, "reasoning_effort": s.llm_reasoning_effort,
                   "messages": ([{"role": "system", "content": system}] if system else []) + _wire(messages)}
     if tools:
         body["tools"] = [{"type": "function", "function": {"name": t["name"], "description": t["description"], "parameters": t["parameters"]}} for t in tools]

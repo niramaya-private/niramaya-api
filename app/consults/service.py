@@ -117,7 +117,7 @@ async def transcript_lines(session: AsyncSession, consult_id: uuid.UUID) -> tupl
                 notices.add("translation_unavailable")  # not saved: it is tried again at the next refresh
             else:
                 r.text_en = en
-        out.append({"seq": r.seq, "speaker": r.speaker, "text": en, "orig": r.text, "lang": r.lang})
+        out.append({"seq": r.seq, "speaker": r.speaker, "text": en, "orig": r.text, "lang": r.lang, "by": r.speaker_by})
     return out, sorted(notices)
 
 

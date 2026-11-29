@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     gemini_ocr_model: str = "gemini-2.5-flash"  # lab report reading. Must accept images and PDFs
     gemini_embed_model: str = "gemini-embedding-001"  # must honour `dimensions`: vectors are 256 wide. Changing it needs a full reindex
     llm_max_tokens: int = 2048  # cap on one reply. A cap also bounds the cost of one reply
+    llm_reasoning_effort: str = "low"  # Gemini 2.5 thinking budget (low is about 1024 tokens). Thinking counts against max tokens, so unbounded thinking cut answers off
     llm_timeout_s: float = 30.0  # read timeout of one model call
     llm_cache_s: int = 120  # identical model calls inside this window are answered from memory (0 turns it off)
     agent_log_days: int = 365  # how long the agent interaction log keeps rows (0 keeps them forever)

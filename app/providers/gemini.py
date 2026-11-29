@@ -14,6 +14,7 @@ log = logging.getLogger("niramaya.gemini")
 BREAKER_FAILS = 3
 BREAKER_OPEN_S = 30.0
 _state: dict = {"fails": 0, "open_until": 0.0, "last_error": None}
+_usage: dict = {"since": time.time(), "kinds": {}}  # tokens since this process started, by kind (chat, embeddings, web). The provider bills these.
 
 
 class GeminiError(Exception):
@@ -44,6 +45,21 @@ def _record(ok: bool) -> None:
         _state["open_until"] = time.monotonic() + BREAKER_OPEN_S
 
 
+def note_usage(kind: str, prompt: int, output: int) -> None:
+    """Count one call. `output` is everything billed as output, thinking tokens included. Only numbers are kept, never text."""
+    k = _usage["kinds"].setdefault(kind, {"calls": 0, "prompt_tokens": 0, "output_tokens": 0})
+    k["calls"] += 1
+    k["prompt_tokens"] += max(0, int(prompt or 0))
+    k["output_tokens"] += max(0, int(output or 0))
+    log.info("gemini usage kind=%s prompt=%s output=%s", kind, prompt, output)
+
+
+def _count(path: str, data: dict) -> None:
+    u = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+    p = u.get("prompt_tokens") or 0
+    note_usage("embeddings" if path.startswith("/embeddings") else "chat", p, max(0, (u.get("total_tokens") or p) - p))  # total minus prompt includes the thinking tokens
+
+
 def reset() -> None:
     _state.update(fails=0, open_until=0.0, last_error=None)
 
@@ -58,6 +74,7 @@ def status() -> dict:
     """last_error is the code of the latest failure (never a message or body) until a call succeeds. OPEN fast-fails keep the real cause."""
     s = get_settings()
     return {"configured": configured(), "breaker": breaker_state(), "last_error": _state["last_error"], "retry_in_s": retry_in_s(), "base_url": s.gemini_base_url,
+            "usage": {"since": int(_usage["since"]), "kinds": {k: dict(v) for k, v in _usage["kinds"].items()}},
             "models": {"chat": s.gemini_model, "ocr": s.gemini_ocr_model, "embeddings": s.gemini_embed_model}}
 
 
@@ -74,6 +91,7 @@ async def post(path: str, body: dict, timeout: float = 60) -> dict:
         data = r.json()
         if not isinstance(data, dict) or data.get("error"):
             raise ValueError("error body")
+        _count(path, data)
     except httpx.HTTPStatusError as exc:
         st = exc.response.status_code
         log.warning("gemini %s failed: HTTP %s", path, st)

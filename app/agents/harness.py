@@ -17,6 +17,7 @@ from app.agents.scope import UUID
 from app.agents.chat import DISCLAIMER, TRY_DOCTOR, UNSAFE_WORD, run_tool
 from app.agents.toolkit import REGISTRY, Ctx, Fact, ToolResult
 from app.core.errors import AppError
+from app.drugs.catalog import scan_text
 from app.providers import llm, speech
 from app.rag.pipeline import supported, strip_markers
 
@@ -236,6 +237,9 @@ async def _translate_safe(text: str, lang: str) -> tuple[str, bool]:
         def hold(m):
             held.append(m.group(0))
             return f"X{len(held) - 1}Q"
+        drugs = sorted({m for _d, m, _s, _e in scan_text(chunk)}, key=len, reverse=True)  # medicine names stay as written: a translator turned Amlodipine into another word
+        if drugs:
+            chunk = re.sub("|".join(rf"\b{re.escape(d)}\b" for d in drugs), hold, chunk)
         masked = PROTECT.sub(hold, chunk)
         async with sem:
             out, did = await speech.translate(masked[:900], "en", lang)
@@ -319,6 +323,7 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
                 if PREOP.search(q_en) and len(r.overview) == 1:  # surgery, anaesthesia, "watch out for", "tests before": the doctor needs the whole safety picture, not only the topics the model picked
                     pid, have = next(iter(r.overview.items()))
                     missing = [t for t in ("allergies", "conditions", "medicines", "labs", "open_items") if t not in have]
+                    r.notes.append("This lists what the record holds. Which tests to order before a procedure is your clinical decision, and the assistant does not recommend tests.")
                     if missing:
                         yield {"type": "step", "name": "provider", "detail": "a procedure question: the rest of the safety picture was read too"}
                         _, step = await r.call("patient_overview", {"patient_id": pid, "topics": missing})

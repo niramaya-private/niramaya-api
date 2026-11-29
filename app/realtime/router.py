@@ -80,11 +80,11 @@ async def serve(ws: WebSocket, role: str) -> None:
 
 @router.websocket("/api/ws/clinic")
 async def clinic_feed(ws: WebSocket):
-    """Live events for a doctor: desk and consult events plus message.*, badge.update, appointment.update, notification.new."""
+    """Live events for a doctor: desk and consult events plus message.*, badge.update, appointment.update, notification.new, refill.update, task.update, prescription.update, result.update, referral_update."""
     await serve(ws, "doctor")
 
 
 @router.websocket("/api/ws/me")
 async def patient_feed(ws: WebSocket):
-    """Live events for a patient: message.*, badge.update, appointment.update, notification.new."""
+    """Live events for a patient: message.*, badge.update, appointment.update, notification.new, refill.update, task.update, prescription.update, result.update, referral_update."""
     await serve(ws, "patient")

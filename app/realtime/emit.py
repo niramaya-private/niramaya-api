@@ -92,3 +92,10 @@ async def push_appointment(user_ids: list[tuple[uuid.UUID, str]], data: dict) ->
     for uid, role in user_ids:
         await hub.publish(uid, "appointment.update", data)
         await push_badges(uid, role)
+
+
+async def push_events(targets: list[tuple[uuid.UUID, str]], frames: list[tuple[str, dict]]) -> None:
+    """Send the same live frames to each (user, role). Used for additive events such as document.new or refill.update."""
+    for uid, _role in targets:
+        for type_, data in frames:
+            await hub.publish(uid, type_, data)

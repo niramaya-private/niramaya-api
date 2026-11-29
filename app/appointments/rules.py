@@ -6,7 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.service import slots_for
 from app.core.errors import ValidationError
-from app.models import User
+from app.models import Appointment, User
 
 TZ = ZoneInfo("Asia/Kolkata")
 HORIZON_DAYS = 14
@@ -25,3 +25,16 @@ async def check_slot(session: AsyncSession, doctor: User, starts_at: datetime) -
     if when.date() > now.date() + timedelta(days=HORIZON_DAYS):
         raise ValidationError("DATE_OUT_OF_RANGE", f"You can book up to {HORIZON_DAYS} days ahead.")
     return when
+
+
+def display_status(a: Appointment) -> str:
+    """One word for both apps: requested, confirmed, declined, rescheduled, cancelled, completed, checked_in, no_show."""
+    if a.status == "cancelled":
+        return "declined" if a.confirmation == "declined" else "cancelled"
+    if a.status == "done":
+        return "completed"
+    if a.status in ("checked_in", "no_show"):
+        return a.status
+    if a.confirmation == "pending":
+        return "rescheduled" if a.rescheduled_from else "requested"
+    return "confirmed"

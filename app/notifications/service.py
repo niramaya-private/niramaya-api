@@ -9,7 +9,9 @@ from app.notifications.models import Notification
 from app.realtime.emit import defer, push_badges, push_notification
 
 KINDS = ("doctor_update", "refill_requested", "refill_decided", "appointment_booked", "appointment_confirmed", "appointment_declined",
-         "appointment_rescheduled", "appointment_cancelled", "task_assigned", "task_done", "referral_update", "summary_released")
+         "appointment_rescheduled", "appointment_cancelled", "task_assigned", "task_done", "referral_update", "summary_released",
+         "appointment_moved", "prescription_signed", "result_released", "document_uploaded", "checkin_submitted", "vaccination_added",
+         "vitals_abnormal", "missed_doses")
 
 
 def as_dict(n: Notification) -> dict:

@@ -27,6 +27,11 @@ class RescheduleIn(BaseModel):
     starts_at: datetime
 
 
+class MoveIn(BaseModel):
+    starts_at: datetime
+    note: str | None = Field(default=None, max_length=300)
+
+
 class DeclineIn(BaseModel):
     note: str | None = Field(default=None, max_length=300)
 
@@ -106,4 +111,25 @@ async def decline(appointment_id: str, body: DeclineIn, principal: Principal = D
     _audit(session, principal, a, "appointment.decline")
     await appointment_changed(session, a, "appointment_declined", "doctor")
     await session.commit()
+    return ok(appt(a))
+
+
+@router.post("/{appointment_id}/move")
+async def move(appointment_id: str, body: MoveIn, principal: Principal = Depends(require_role("doctor")), session: AsyncSession = Depends(get_session)):
+    """The doctor moves a booked visit to another of their own slots. The patient is told (appointment_moved) and sees it as Rescheduled."""
+    a = await _doctor_row(session, principal, appointment_id)
+    if a.status != "booked":
+        raise Conflict("APPOINTMENT_CLOSED", f"This appointment is already {a.status}.")
+    d = await session.get(User, a.doctor_user_id)
+    when = await check_slot(session, d, body.starts_at)
+    if when == a.starts_at.astimezone(TZ):
+        raise Conflict("SAME_SLOT", "That is the time it already has.")
+    a.rescheduled_from, a.starts_at, a.confirmation, a.decline_note, a.updated_at = a.starts_at, when, "confirmed", (body.note or "").strip() or None, utcnow()
+    _audit(session, principal, a, "appointment.move", to=when.isoformat())
+    try:
+        await appointment_changed(session, a, "appointment_moved", "doctor")
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise Conflict("SLOT_TAKEN", "That time is already booked. Pick another.")
     return ok(appt(a))

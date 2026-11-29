@@ -10,6 +10,7 @@ from app.care import refill_service as svc
 from app.care.limits import hit
 from app.care.relation import age_of, consent_active, require_treating, treating_doctor_ids
 from app.clinical.common import parse_id
+from app.notifications.events import refill_changed
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound, ValidationError
@@ -71,6 +72,7 @@ async def create(body: RefillIn, principal: Principal = Depends(patient_only), s
     await session.flush()
     add_audit(session, "refill.request", "allow", actor_user_id=principal.user_id, actor_role="patient", resource_type="refill_request",
               resource_id=str(r.id), patient_id=p.id, ip=principal.ip, details={"max_severity": r.safety["max_severity"]})
+    await refill_changed(session, r, "refill_requested")
     await session.commit()
     return ok(svc.for_patient(r, doc, None))
 
@@ -158,6 +160,7 @@ async def decide(request_id: str, body: DecideIn, principal: Principal = Depends
     r.doctor_note, r.decided_at = note, utcnow()
     add_audit(session, f"refill.{body.decision}", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="refill_request",
               resource_id=str(r.id), patient_id=r.patient_id, ip=principal.ip, details={"prescription_id": str(r.prescription_id) if r.prescription_id else None})
+    await refill_changed(session, r, "refill_decided")
     await session.commit()
     out = await _doctor_view(session, principal, r)
     return ok(out)

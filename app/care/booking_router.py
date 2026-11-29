@@ -12,6 +12,7 @@ from app.appointments.rules import TZ, check_slot
 from app.audit.service import add_audit
 from app.care.relation import age_of
 from app.clinical.common import parse_id
+from app.notifications.events import appointment_changed
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound
@@ -63,6 +64,7 @@ async def reschedule(appointment_id: str, body: RescheduleIn, principal: Princip
     old = a.starts_at
     a.rescheduled_from, a.starts_at, a.confirmation, a.updated_at = old, when, "pending", utcnow()
     try:
+        await appointment_changed(session, a, "appointment_rescheduled", "patient")
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -89,6 +91,7 @@ async def confirm(appointment_id: str, principal: Principal = Depends(require_ro
         raise Conflict("APPOINTMENT_NOT_PENDING", "This appointment is not waiting for confirmation.")
     a.confirmation, a.updated_at = "confirmed", utcnow()
     _audit(session, principal, a, "appointment.confirm")
+    await appointment_changed(session, a, "appointment_confirmed", "doctor")
     await session.commit()
     return ok(appt(a))
 
@@ -101,5 +104,6 @@ async def decline(appointment_id: str, body: DeclineIn, principal: Principal = D
         raise Conflict("APPOINTMENT_CLOSED", f"This appointment is already {a.status}.")
     a.status, a.confirmation, a.decline_note, a.updated_at = "cancelled", "declined", (body.note or "").strip() or None, utcnow()
     _audit(session, principal, a, "appointment.decline")
+    await appointment_changed(session, a, "appointment_declined", "doctor")
     await session.commit()
     return ok(appt(a))

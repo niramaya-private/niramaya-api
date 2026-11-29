@@ -142,6 +142,6 @@ async def release(rx_id: str, body: GenerateIn, principal: Principal = Depends(d
     m.prescription_id = rx.id
     session.add(m)
     await session.flush()
-    messages.send(session, m, principal, "visit_summary.release")
+    await messages.send(session, m, principal, "visit_summary.release")
     await session.commit()
     return ok(shape(v, rx))

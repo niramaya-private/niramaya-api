@@ -43,7 +43,7 @@ async def confirm(session: AsyncSession, principal: Principal, action_id: str) -
         m = messages.new(p.id, principal.user_id, pl["title"], pl["body"], pl["kind"], agent_assisted=True)
         session.add(m)
         await session.flush()
-        messages.send(session, m, principal, "agent.message_send")
+        await messages.send(session, m, principal, "agent.message_send")
         a.status, a.undo_until, a.result = "confirmed", utcnow() + timedelta(seconds=UNDO_SECONDS), {"message_id": str(m.id)}
         await session.commit()
         return {**card_of(a), "applied": True, "message_id": m.id, "undo_until": a.undo_until, "message": f"Put in the patient's inbox. You can undo for {UNDO_SECONDS} seconds if they have not opened it."}

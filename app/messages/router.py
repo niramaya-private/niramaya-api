@@ -13,6 +13,7 @@ from app.core.errors import Conflict, NotFound
 from app.db import get_session, utcnow
 from app.messages import service
 from app.models import PatientMessage, User
+from app.notifications.service import mark_source_read
 from app.patients.access import authorize
 
 router = APIRouter(prefix="/api/patients", tags=["messages"])
@@ -61,6 +62,7 @@ async def mark_read(message_id: str, principal: Principal = Depends(patient_only
         raise NotFound("MESSAGE_NOT_FOUND", "No such message.")
     if m.status == "sent":
         m.status, m.read_at = "read", utcnow()
+        await mark_source_read(session, principal.user_id, "patient", m.id)
     await session.commit()
     return ok(service.as_dict(m))
 
@@ -72,7 +74,7 @@ async def send_message(patient_id: str, body: MessageIn, principal: Principal = 
     session.add(m)
     await session.flush()
     if body.send:
-        service.send(session, m, principal)
+        await service.send(session, m, principal)
     await session.commit()
     return ok(service.as_dict(m), {"delivery": "in_app_inbox" if body.send else "draft"})
 
@@ -110,7 +112,7 @@ async def edit_draft(patient_id: str, message_id: str, body: MessagePatch, princ
 @router.post("/{patient_id}/messages/{message_id}/send")
 async def send_draft(patient_id: str, message_id: str, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     m = await _draft(session, principal, patient_id, message_id)
-    service.send(session, m, principal)
+    await service.send(session, m, principal)
     await session.commit()
     return ok(service.as_dict(m), {"delivery": "in_app_inbox"})
 

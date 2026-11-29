@@ -39,6 +39,9 @@ async def upload(patient_id: str, bg: BackgroundTasks, file: UploadFile = File(.
     p = await authorize(session, principal, patient_id, "write", "documents")
     data = await file.read(service.MAX_BYTES + 1)
     doc = await service.create_document(session, p.id, data, file.filename, principal.user_id)
+    if principal.role == "patient":
+        from app.notifications.activity import document_uploaded
+        await document_uploaded(session, doc, p)
     await session.commit()
     bg.add_task(service.process_document, doc.id)
     return ok(doc_dict(doc))
@@ -125,6 +128,9 @@ async def _review(lab_id: str, new_status: str, body: LabReview | None, principa
         lab.flag = service.flag_for(lab.value, lab.ref_low, lab.ref_high)
     lab.status, lab.confirmed_by_user_id, lab.confirmed_at = new_status, principal.user_id, utcnow()
     await careplan.match_labs(session, lab.patient_id)
+    if new_status == "confirmed":
+        from app.notifications.activity import result_released
+        await result_released(session, lab, principal.user_id)
     await session.commit()
     return lab
 

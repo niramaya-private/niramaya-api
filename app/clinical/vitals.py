@@ -12,6 +12,7 @@ from app.core.errors import ValidationError
 from app.db import get_session, utcnow
 from app.clinical.steps import daily_steps
 from app.models import Vital
+from app.notifications.activity import vitals_flagged
 from app.patients.access import authorize
 
 router = APIRouter(prefix="/api/patients/{patient_id}/vitals", tags=["vitals"])
@@ -115,6 +116,23 @@ def _values(patient_id, i: VitalIn, role: str) -> dict:
                 measured_at=i.measured_at, source=source, external_id=i.external_id)
 
 
+RANK = {"high": 1, "low": 1, "critical": 2}
+
+
+async def _flag_recent(session, patient, rows: list[dict]) -> None:
+    """Tell the doctors about the worst out of range reading per type taken in the last day. Old backfill never alerts."""
+    cutoff = utcnow() - timedelta(days=1)
+    worst: dict = {}
+    for r in rows:
+        if r["measured_at"] < cutoff:
+            continue
+        f = flag(r["type"], r["value"], r["value2"])
+        if f in RANK and RANK[f] > RANK.get(worst.get(r["type"], ("",))[0], 0):
+            worst[r["type"]] = (f, r["value"], r["value2"])
+    if worst:
+        await vitals_flagged(session, patient, worst)
+
+
 @router.post("/batch", status_code=201)
 async def add_batch(patient_id: str, body: BatchIn, principal: Principal = Depends(current_principal),
                     session: AsyncSession = Depends(get_session)):
@@ -149,6 +167,8 @@ async def add_batch(patient_id: str, body: BatchIn, principal: Principal = Depen
             inserted += (await session.execute(stmt.on_conflict_do_nothing(constraint="uq_vital_external"))).rowcount or 0
     if principal.role == "patient" and any(r["source"] == "healthkit" for r in unique):
         p.health_synced_at = utcnow()   # server side sync time, survives an app reinstall
+    if principal.role == "patient":
+        await _flag_recent(session, p, unique)
     await session.commit()
     return ok({"received": len(rows), "inserted": inserted, "updated": updated, "duplicates": len(rows) - inserted - updated,
                "keyed": len(keyed), "synced_at": p.health_synced_at})
@@ -160,6 +180,8 @@ async def add_one(patient_id: str, body: VitalIn, principal: Principal = Depends
     p = await authorize(session, principal, patient_id, "write", "vitals")
     v = Vital(**_values(p.id, body, principal.role))
     session.add(v)
+    if principal.role == "patient":
+        await _flag_recent(session, p, [_values(p.id, body, "patient")])
     await session.commit()
     return ok(d(v))
 

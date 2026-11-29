@@ -13,7 +13,7 @@ from app import storage
 from app.config import get_settings
 from app.db import SessionLocal
 from app.careplan import service as careplan
-from app.models import Document, LabResult
+from app.models import Document, LabResult, Patient
 from app.providers.ocr import ExtractionError, extract_labs
 
 log = logging.getLogger("niramaya.documents")
@@ -73,6 +73,9 @@ async def process_document(doc_id: uuid.UUID) -> None:
                                 flag=flag_for(d.value, d.ref_low, d.ref_high), status="draft"))
             await s.flush()
             await careplan.match_labs(s, doc.patient_id)
+            if drafts and doc.uploaded_by_user_id is not None and doc.uploaded_by_user_id == (await s.get(Patient, doc.patient_id)).user_id:
+                from app.notifications.activity import results_ready
+                await results_ready(s, doc, len(drafts))
             doc.status = "processed"
             doc.note = note or (f"{len(drafts)} draft result(s) found. A clinician must confirm them."
                                 if drafts else "No lab values were found in this file.")

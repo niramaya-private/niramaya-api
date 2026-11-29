@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.service import slots_for
-from app.appointments.rules import check_slot
+from app.appointments.rules import check_slot, display_status
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
 from app.notifications.events import appointment_changed
@@ -76,7 +76,7 @@ class BookIn(BaseModel):
 
 
 def appt(a: Appointment, **extra) -> dict:
-    return {"id": a.id, "doctor_id": a.doctor_user_id, "starts_at": a.starts_at, "status": a.status, "reason": a.reason,
+    return {"display_status": display_status(a), "display_key": f"care.appointment.status.{display_status(a)}", "id": a.id, "doctor_id": a.doctor_user_id, "starts_at": a.starts_at, "status": a.status, "reason": a.reason,
             "confirmation": a.confirmation, "confirmation_key": f"care.appointment.confirmation.{a.confirmation}",
             "decline_note": a.decline_note, "rescheduled_from": a.rescheduled_from, **extra}
 

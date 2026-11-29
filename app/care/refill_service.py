@@ -32,7 +32,7 @@ async def renewal_info(session: AsyncSession, r) -> dict | None:
 
 
 def base(r, renewal: dict | None) -> dict:
-    return {"id": r.id, "status": r.status, "status_key": f"care.refill.status.{r.status}", "reason": r.reason, "doctor_note": r.doctor_note,
+    return {"id": r.id, "status": r.status, "display_status": {"requested": "sent"}.get(r.status, r.status), "status_key": f"care.refill.status.{r.status}", "reason": r.reason, "doctor_note": r.doctor_note,
             "created_at": r.created_at, "decided_at": r.decided_at, "medicine": r.medicine, "safety": r.safety, "renewal": renewal}
 
 

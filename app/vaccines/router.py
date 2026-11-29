@@ -84,6 +84,10 @@ async def add_vax(patient_id: str, body: VacIn, principal: Principal = Depends(c
     v = Vaccination(patient_id=p.id, **body.model_dump(), source="doctor" if doctor else "patient", status="confirmed" if doctor else "draft",
                     confirmed_by_user_id=principal.user_id if doctor else None, confirmed_at=now if doctor else None, created_by_user_id=principal.user_id)
     session.add(v)
+    if not doctor:
+        await session.flush()
+        from app.notifications.activity import vaccination_added
+        await vaccination_added(session, p, v)
     await session.commit()
     return ok(out(v))
 

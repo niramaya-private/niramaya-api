@@ -16,7 +16,7 @@ from app.core.envelope import ok
 from app.core.errors import Conflict, DependencyUnavailable, NotFound, ValidationError
 from app.db import get_session, utcnow
 from app.messages import service as messages
-from app.models import Document, User
+from app.models import Document, Patient, User
 from app.patients.access import authorize
 from app.notifications.events import referral_changed
 from app.realtime.hub import hub
@@ -188,8 +188,10 @@ async def _act(session, ref_id: str, principal: Principal, fn, *args):
     except Exception:
         await session.commit()  # keep a lazy expiry
         raise
-    await referral_changed(session, ref, [(ref.from_doctor_id, "doctor")])
+    pat_user = (await session.get(Patient, ref.patient_id)).user_id
+    await referral_changed(session, ref, [(ref.from_doctor_id, "doctor"), (pat_user, "patient")])
     await session.commit()
+    await hub.publish(pat_user, "referral_update", {"referral_id": str(ref.id), "status": ref.status})
     await _push(ref.from_doctor_id, "referral_update", ref)
     return ok(await _present(session, ref, principal))
 

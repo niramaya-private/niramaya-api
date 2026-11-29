@@ -87,6 +87,8 @@ async def submit(body: CheckinIn, response: Response, principal: Principal = Dep
     else:
         c = PrevisitCheckin(patient_id=p.id, appointment_id=appt.id if appt else None, answers=answers)
         session.add(c)
+    from app.notifications.activity import checkin_submitted
+    await checkin_submitted(session, p, appt)
     await session.commit()
     return ok(row(c, appt.starts_at if appt else None))
 

@@ -178,6 +178,8 @@ async def sign(rx_id: str, body: SignIn, bg: BackgroundTasks, principal: Princip
     add_audit(session, "prescription.sign", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="prescription",
               resource_id=str(rx.id), patient_id=patient.id, ip=principal.ip,
               details={"number": rx.number, "alerts": len(result["alerts"]), "acknowledged": len(rx.acknowledgements or {})})
+    from app.notifications.activity import prescription_signed
+    await prescription_signed(session, rx, principal.user_id)
     await session.commit()
     bg.add_task(graph_sync.sync_patient, patient.id)
     bg.add_task(visit_agent.create_for, rx.id)

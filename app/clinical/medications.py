@@ -144,6 +144,18 @@ async def doses(patient_id: str, day: date | None = Query(None, alias="date"),
     return ok(out, {"date": day.isoformat(), "total": len(out), "taken": taken})
 
 
+async def _tell_doctors(session, patient, med, status: str) -> None:
+    from sqlalchemy import func
+    from app.notifications.activity import dose_logged
+    day = datetime.now(TZ).date()
+    start = datetime.combine(day, time.min, tzinfo=TZ)
+    counts = dict((await session.execute(select(DoseEvent.status, func.count()).where(
+        DoseEvent.patient_id == patient.id, DoseEvent.scheduled_at >= start, DoseEvent.scheduled_at < start + timedelta(days=1)).group_by(DoseEvent.status))).all())
+    recent = int(await session.scalar(select(func.count()).select_from(DoseEvent).where(
+        DoseEvent.medication_id == med.id, DoseEvent.status == "skipped", DoseEvent.scheduled_at >= start - timedelta(days=2))) or 0)
+    await dose_logged(session, patient, med, status, counts.get("taken", 0), counts.get("skipped", 0), recent)
+
+
 class DoseIn(BaseModel):
     medication_id: str
     scheduled_at: datetime
@@ -173,5 +185,7 @@ async def log_dose(patient_id: str, body: DoseIn, principal: Principal = Depends
     await session.execute(pg_insert(DoseEvent).values(
         medication_id=m.id, patient_id=p.id, scheduled_at=slot, status=body.status, acted_at=utcnow())
         .on_conflict_do_update(constraint="uq_dose_slot", set_={"status": body.status, "acted_at": utcnow()}))
+    if principal.role == "patient":
+        await _tell_doctors(session, p, m, body.status)
     await session.commit()
     return ok({"medication_id": m.id, "scheduled_at": slot, "status": body.status})

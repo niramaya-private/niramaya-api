@@ -18,6 +18,7 @@ from app.db import get_session, utcnow
 from app.messages import service as messages
 from app.models import Document, User
 from app.patients.access import authorize
+from app.notifications.events import referral_changed
 from app.realtime.hub import hub
 from app.referrals import draft, letter, packet, service
 from app.referrals.models import Referral
@@ -98,7 +99,7 @@ async def create(body: ReferralIn, principal: Principal = Depends(doctor), sessi
                      "Open Referrals in the app to accept or decline. Nothing is shared until you accept.", "followup")
     session.add(m)
     await session.flush()
-    messages.send(session, m, principal, "referral.notify_patient")
+    await messages.send(session, m, principal, "referral.notify_patient")
     await session.commit()
     return ok(await _present(session, ref, principal))
 
@@ -187,6 +188,7 @@ async def _act(session, ref_id: str, principal: Principal, fn, *args):
     except Exception:
         await session.commit()  # keep a lazy expiry
         raise
+    await referral_changed(session, ref, [(ref.from_doctor_id, "doctor")])
     await session.commit()
     await _push(ref.from_doctor_id, "referral_update", ref)
     return ok(await _present(session, ref, principal))

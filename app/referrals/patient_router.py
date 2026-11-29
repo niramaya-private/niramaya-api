@@ -8,6 +8,7 @@ from app.core.envelope import ok
 from app.core.errors import NotFound
 from app.db import get_session
 from app.patients.access import authorize
+from app.notifications.events import referral_changed
 from app.realtime.hub import hub
 from app.referrals import service
 from app.referrals.models import Referral
@@ -64,6 +65,7 @@ async def _do(session, principal, ref_id: str, fn, *args):
     except Exception:
         await session.commit()
         raise
+    await referral_changed(session, ref, [(uid, "doctor") for uid in {ref.from_doctor_id, ref.to_doctor_id if ref.patient_accepted_at else None} - {None}])
     await session.commit()
     for uid in {ref.from_doctor_id, ref.to_doctor_id if ref.patient_accepted_at else None} - {None}:
         await hub.publish(uid, "referral_update", {"referral_id": str(ref.id), "status": ref.status})

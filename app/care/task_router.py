@@ -12,6 +12,7 @@ from app.audit.service import add_audit
 from app.care.models import CareTask
 from app.clinical.common import parse_id
 from app.clinical.vitals import SPEC, VitalIn, flag
+from app.notifications.events import task_changed
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, NotFound, ValidationError
@@ -126,6 +127,7 @@ async def complete(task_id: str, body: CompleteIn, principal: Principal = Depend
     t.status, t.completed_at, t.completion_note = "done", utcnow(), (body.note or "").strip() or None
     add_audit(session, "task.complete", "allow", actor_user_id=principal.user_id, actor_role="patient", resource_type="care_task",
               resource_id=str(t.id), patient_id=p.id, ip=principal.ip, details={"reading": t.reading is not None, "late": t.completed_at > t.due_at})
+    await task_changed(session, t, "task_done")
     await session.commit()
     return ok(shape(t))
 
@@ -147,6 +149,7 @@ async def create(patient_id: str, body: TaskIn, principal: Principal = Depends(d
     await session.flush()
     add_audit(session, "task.create", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="care_task",
               resource_id=str(t.id), patient_id=p.id, ip=principal.ip, details={"measure_type": t.measure_type})
+    await task_changed(session, t, "task_assigned")
     await session.commit()
     return ok(shape(t))
 

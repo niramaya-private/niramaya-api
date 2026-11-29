@@ -17,6 +17,7 @@ from app.core.errors import NotFound
 from app.db import get_session, utcnow
 from app.models import Patient, User
 from app.patients.access import authorize
+from app.realtime.emit import defer, push_message, push_read
 
 router = APIRouter(prefix="/api", tags=["threads"])
 patient_only = require_role("patient")
@@ -100,7 +101,9 @@ async def patient_send(doctor_id: str, body: SendIn, principal: Principal = Depe
     doc = await require_treating(session, p.id, parse_id(doctor_id))
     m = CareMessage(patient_id=p.id, doctor_user_id=doc.id, sender="patient", body=body.body)
     session.add(m)
+    await session.flush()
     _audit(session, principal, "thread.send", p.id, doc.id, chars=len(body.body))
+    defer(session, push_message, p.id, doc.id, p.user_id, "patient", m.id, m.body, m.created_at.isoformat())
     await session.commit()
     return ok(msg(m))
 
@@ -110,6 +113,8 @@ async def patient_read(doctor_id: str, principal: Principal = Depends(patient_on
     p = await authorize(session, principal, "me", "write", "threads")
     doc = await require_treating(session, p.id, parse_id(doctor_id))
     n = await _mark_read(session, p.id, doc.id, "patient")
+    if n:
+        defer(session, push_read, p.id, doc.id, p.user_id, "patient", n, utcnow().isoformat())
     await session.commit()
     return ok({"marked": n})
 
@@ -159,7 +164,9 @@ async def doctor_send(patient_id: str, body: SendIn, principal: Principal = Depe
     hit(principal.user_id, "thread", 30, "MESSAGE_RATE_LIMIT")
     m = CareMessage(patient_id=p.id, doctor_user_id=principal.user_id, sender="doctor", body=body.body)
     session.add(m)
+    await session.flush()
     _audit(session, principal, "thread.send", p.id, principal.user_id, chars=len(body.body))
+    defer(session, push_message, p.id, principal.user_id, p.user_id, "doctor", m.id, m.body, m.created_at.isoformat())
     await session.commit()
     return ok(msg(m))
 
@@ -168,5 +175,7 @@ async def doctor_send(patient_id: str, body: SendIn, principal: Principal = Depe
 async def doctor_read(patient_id: str, principal: Principal = Depends(doctor_only), session: AsyncSession = Depends(get_session)):
     p = await _my_patient(session, principal, patient_id)
     n = await _mark_read(session, p.id, principal.user_id, "doctor")
+    if n:
+        defer(session, push_read, p.id, principal.user_id, p.user_id, "doctor", n, utcnow().isoformat())
     await session.commit()
     return ok({"marked": n})

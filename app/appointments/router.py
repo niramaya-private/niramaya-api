@@ -13,6 +13,7 @@ from app.admin.service import slots_for
 from app.appointments.rules import check_slot
 from app.audit.service import add_audit
 from app.clinical.common import parse_id
+from app.notifications.events import appointment_changed
 from app.core.deps import Principal, current_principal, require_role
 from app.core.envelope import ok
 from app.core.errors import Conflict, ValidationError, NotFound
@@ -95,6 +96,8 @@ async def book(body: BookIn, principal: Principal = Depends(require_role("patien
     a = Appointment(patient_id=patient.id, doctor_user_id=d.id, starts_at=when, reason=(body.reason or "").strip() or None, confirmation="pending")
     session.add(a)
     try:
+        await session.flush()
+        await appointment_changed(session, a, "appointment_booked", "patient")
         await session.commit()
     except IntegrityError:
         await session.rollback()
@@ -134,6 +137,7 @@ async def cancel(appointment_id: str, principal: Principal = Depends(current_pri
     if a.status not in ("booked", "checked_in"):
         raise Conflict("APPOINTMENT_CLOSED", f"This appointment is already {a.status}.")
     a.status, a.updated_at = "cancelled", utcnow()
+    await appointment_changed(session, a, "appointment_cancelled", principal.role)
     await session.commit()
     return ok(appt(a))
 
@@ -171,5 +175,6 @@ async def set_status(appointment_id: str, body: StatusIn, principal: Principal =
         a.confirmation = "confirmed"   # the doctor acting on the visit confirms it
     add_audit(session, "appointment.status", "allow", actor_user_id=principal.user_id, actor_role="doctor", patient_id=a.patient_id,
               resource_type="appointment", resource_id=str(a.id), ip=principal.ip, details={"status": body.status})
+    await appointment_changed(session, a, None, "doctor")
     await session.commit()
     return ok(appt(a))

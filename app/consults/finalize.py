@@ -130,7 +130,7 @@ async def run(session: AsyncSession, principal: Principal, c: Consult, patient: 
         m.title, m.body = title[:120], body[:1000]
     m.prescription_id = rx.id if rx is not None else None
     await session.flush()
-    msg.send(session, m, principal)
+    await msg.send(session, m, principal)
     add_audit(session, "consult.finalize", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="consult", resource_id=str(c.id), patient_id=patient.id, ip=principal.ip,
               details={"prescription": rx.number if rx else None, "medicines": len(items), "procedures": len(d.data.get("procedures") or []), "message_id": str(m.id)})
     await session.commit()

@@ -79,8 +79,10 @@ async def extract(segs: list[dict], rules: dict) -> dict:
                 "food": m.get("food") if m.get("food") in FOODS else None, "action": "stop" if m.get("action") == "stop" else "start",
                 "route": (m.get("route") or "").strip() or None, "instructions": (m.get("instructions") or "").strip()[:300] or None,
                 "matched": d is not None, "source_text": "", "source_seqs": ls,
-                "needs_review": [k for k, v in (("dose", dose), ("frequency", n)) if not v] + ([] if d else ["unknown drug"])
-                + (["speaker_unverified"] if any(guessed_patient(valid[i]) for i in ls) else [])}
+                "needs_review": [k for k, v in (("dose", dose), ("frequency", n)) if not v] + ([] if d else ["unknown drug"])}
+        if any(guessed_patient(valid[i]) for i in ls):
+            item["speaker_unverified"] = True
+            item["needs_review"].append("speaker_unverified")  # shown now; draftmerge.review() keeps it on later saves. Kept on the medicine: draftmerge.review() recomputes needs_review from stored fields
         out["medicines"].append(item)
         src["medicines"][ikey(item["generic"] or name)] = ls
     for r in rules["medicines"]:  # what the rule reader found and the model missed stays, with its own lines

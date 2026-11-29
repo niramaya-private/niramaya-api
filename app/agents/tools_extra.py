@@ -1,5 +1,6 @@
 """Agent tools added in phase 18: the doctor's knowledge base and case memories, device data, the web and a staged patient message.
 KB entries, case memories and web text are context. They are labelled for what they are and never count as evidence about a patient."""
+import re
 from datetime import timedelta
 
 from pydantic import BaseModel, Field
@@ -13,8 +14,9 @@ from app.db import utcnow
 from app.kb import service as kb_service
 from app.models import AgentAction, CaseMemory, KbEntry, User, Vital
 from app.patients.access import authorize
+from app.providers import llm
 
-WEB_UNAVAILABLE = "Web search is not available with this model provider. Nothing was searched."
+WEB_NEEDS_KEY = "Web search needs a model key (GEMINI_API_KEY). Nothing was searched."
 
 
 class QueryIn(BaseModel):
@@ -44,9 +46,24 @@ async def case_search(ctx: Ctx, a: QueryIn) -> ToolResult:
     return ToolResult([Fact.of(f"From your earlier consults (de-identified): {hide(c.text, 600)}", "case", c.id, "earlier consult") for c, _ in hits])
 
 
-@tool("web_search", "Search the web. Not available with the current model provider.", "doctor", QueryIn)
+@tool("web_search", "Search the web. Results are external and not reviewed. Never use them as a fact about a patient.", "doctor", QueryIn)
 async def web_search(ctx: Ctx, a: QueryIn) -> ToolResult:
-    return ToolResult(notes=[WEB_UNAVAILABLE])  # Google's chat endpoint has no web search, so say so and spend nothing
+    if llm.provider_name() == "fake":
+        return ToolResult(notes=[WEB_NEEDS_KEY])
+    try:
+        r = await llm.chat([{"role": "user", "content": clean(a.query, 300)}], system="Search the web and answer in at most four short plain sentences. Report what sources say. Do not give medical advice.", web=True)
+    except llm.LLMUnavailable as exc:
+        return ToolResult(notes=[f"Web search is unavailable right now ({exc.code}). Nothing was searched."])
+    urls = list(dict.fromkeys(s["url"] for s in r.sources if s["url"].startswith("http")))
+    if not urls or not r.text:
+        return ToolResult(notes=["The web search returned no sources, so nothing is shown."])  # no source means no claim
+    title = next((s["title"] for s in r.sources if s["url"] == urls[0]), urls[0])
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", re.sub(r"\[\d+\]|\*+", "", r.text)) if len(s) > 12][:4]
+    src = {"url": urls[0], "urls": urls[:4]}
+    out = [Fact.of(f"External, not reviewed: {hide(s, 300)}", "web", urls[0], hide(title, 80)) for s in sentences]
+    for f in out:
+        f.source.update(src)
+    return ToolResult(out, [f"Web results are external and not clinician reviewed. Sources: {', '.join(urls[:4])}"])
 
 
 @tool("patient_vitals", "Device and logged vital signs for a patient over recent days (default 14), with the last sync time.", "doctor", VitalsIn)

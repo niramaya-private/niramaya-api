@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from app.config import get_settings
-from app.providers import gemini
+from app.providers import gemini, gemini_web
 
 log = logging.getLogger("niramaya.llm")
 
@@ -52,6 +52,12 @@ def _or_fail(exc: Exception) -> LLMUnavailable:
 async def chat(messages: list[dict], tools: list[dict] | None = None, system: str | None = None, web: bool = False) -> LLMResult:
     """tools: [{name, description, parameters}] (JSON schema). Raises LLMUnavailable when a configured provider fails."""
     prov = provider_name()
+    if prov == "gemini" and web:  # Google Search grounding is only offered on the native endpoint
+        try:
+            text, srcs = await gemini_web.search(next((m["content"] for m in reversed(messages) if m["role"] == "user"), ""), system or "")
+        except gemini.GeminiError as exc:
+            raise _or_fail(exc) from exc
+        return LLMResult(text, [], "gemini", srcs)
     if prov == "gemini":
         return await _gemini(messages, tools, system, web)
     return LLMResult(provider="fake")

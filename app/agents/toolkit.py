@@ -38,6 +38,9 @@ class Fact:
     text: str
     source: dict  # {type, id, label}
     verbatim: bool = False  # engine output that must be shown as written, never reworded by a model
+    topic: str = ""  # which part of the record this is (allergies, conditions, medicines, vitals, labs, open_items, last_visit), for scoped answers
+    item: str = ""  # the bare wording without the label, for composing one tidy sentence per topic
+    internal: str = ""  # shown to the model only (for example a patient id it needs for the next tool). Never shown to the doctor
 
     @classmethod
     def of(cls, text: str, type_: str, id_, label: str, verbatim: bool = False) -> "Fact":
@@ -50,6 +53,7 @@ class ToolResult:
     notes: list[str] = field(default_factory=list)  # engine notices shown with the answer (not checked lists, rules not reviewed)
     card: dict | None = None
     deterministic: bool = False  # answer is composed from the facts without a model
+    subject: str = ""  # the patient's name when the facts are about one patient, for the first sentence of a scoped answer
 
 
 @dataclass

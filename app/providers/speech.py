@@ -8,6 +8,7 @@ import base64
 import io
 import logging
 import math
+import re
 import struct
 import wave
 from dataclasses import dataclass
@@ -20,7 +21,7 @@ log = logging.getLogger("niramaya.speech")
 MARK = b"NIRAMAYA-SPEECH:"
 SARVAM = "https://api.sarvam.ai"
 SARVAM_CODES = {"en": "en-IN", "hi": "hi-IN", "ml": "ml-IN", "ta": "ta-IN", "te": "te-IN", "kn": "kn-IN",
-                "bn": "bn-IN", "mr": "mr-IN"}
+                "bn": "bn-IN", "mr": "mr-IN", "pa": "pa-IN", "gu": "gu-IN"}
 
 
 class SpeechError(Exception):
@@ -49,6 +50,8 @@ def guess_language(text: str) -> str:
         if 0x0C00 <= o <= 0x0C7F: return "te"
         if 0x0C80 <= o <= 0x0CFF: return "kn"
         if 0x0980 <= o <= 0x09FF: return "bn"
+        if 0x0A00 <= o <= 0x0A7F: return "pa"
+        if 0x0A80 <= o <= 0x0AFF: return "gu"
     return "en"
 
 
@@ -123,6 +126,36 @@ def _beeps(text: str) -> bytes:
     return wav_bytes(bytes(out), rate)
 
 
+_CITE = re.compile(r"\s*(?:\[\s*\d+(?:\s*[,;\u2013-]\s*\d+)*\s*\]|\(\s*\d+(?:\s*[,;]\s*\d+)*\s*\)|[\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)")
+_UUID = re.compile(r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b|\b[0-9a-f]{8}-\.\.\.", re.I)
+_URL = re.compile(r"(?:https?://|www\.)\S+|\b[\w-]+(?:\.[\w-]+)*\.(?:com|org|net|gov|edu|in|io|co\.in|ac\.in)\b\S*", re.I)
+_NOISE_LINE = re.compile(r"^\s*(?:sources?\s*:|rule findings, quoted as written|decision support|draft\b|disclaimer|the model'?s own wording|some of the model'?s wording|the language model was unavailable|access until|patient id)", re.I)
+_IDS = re.compile(r",?\s*\bpatient id\b\s*,?|,?\s*\baccess until\b[^.\n]*\.?", re.I)
+_LABEL = re.compile(r"\b(?:From your knowledge base|From your earlier consults|External, not reviewed|Rule findings, quoted as written by the rules)\s*:\s*", re.I)
+_UNITS = {"en": {"mg": "milligrams", "mcg": "micrograms", "ml": "millilitres", "g": "grams"}, "hi": {"mg": "मिलीग्राम", "mcg": "माइक्रोग्राम", "ml": "मिलीलीटर", "g": "ग्राम"},
+          "pa": {"mg": "ਮਿਲੀਗ੍ਰਾਮ", "mcg": "ਮਾਈਕ੍ਰੋਗ੍ਰਾਮ", "ml": "ਮਿਲੀਲੀਟਰ", "g": "ਗ੍ਰਾਮ"}}
+SPEAK_WORDS = 60  # hard cap on what is read aloud
+
+
+def speakable(text: str, language: str = "en") -> str:
+    """The only text any voice path may send to text to speech: no citation markers, ids, urls, notes, disclaimers or labels, units said in words, at most SPEAK_WORDS words
+    (cut at a sentence end where it can). Choosing the few sentences worth saying is the caller's job (agents/voice_text.py). The full answer stays on screen."""
+    t = re.sub(r",\s*\.", ".", _IDS.sub(lambda m: "." if "access" in m.group(0).lower() else "", _UUID.sub(" ", _CITE.sub("", text or ""))))
+    t = _URL.sub(" ", t)
+    kept = [ln for ln in re.split(r"\n+", t) if ln.strip() and not _NOISE_LINE.match(ln)]
+    t = _LABEL.sub("", " ".join(kept))
+    t = re.sub(r"[*_`#>|]+", " ", t)
+    units = _UNITS.get(language)
+    if units:
+        t = re.sub(r"(?<=\d)\s?(mg|mcg|ml|g)\b", lambda m: " " + units[m.group(1)], t)
+    words = re.sub(r"\s+", " ", t).strip().split(" ")
+    if len(words) <= SPEAK_WORDS:
+        return " ".join(words).strip()
+    cut = " ".join(words[:SPEAK_WORDS])
+    end = max(cut.rfind(c) for c in (". ", "? ", "! ", "\u0964 "))
+    return cut[:end + 1] if end > len(cut) // 2 else cut
+
+
 _TTS_CACHE: "OrderedDict[tuple, tuple[bytes, str]]" = OrderedDict()
 _TTS_CACHE_MAX = 200
 
@@ -130,6 +163,9 @@ _TTS_CACHE_MAX = 200
 async def synthesize(text: str, language: str) -> tuple[bytes, str]:
     """Same text, language and voice is paid for once: repeats come from a small in-memory cache."""
     s = get_settings()
+    text = speakable(text, language)  # every voice path ends here, so a new path cannot read out citations or notes. The cache key uses the cleaned text
+    if not text:
+        return _beeps("."), "fake"
     key = (text[:1500], language, s.sarvam_tts_speaker, s.sarvam_tts_model)
     if key in _TTS_CACHE:
         _TTS_CACHE.move_to_end(key)

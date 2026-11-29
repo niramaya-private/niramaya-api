@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_SECRET = "dev-only-secret-change-me-dev-only-secret"
 DEV_FIELD_KEY = "dev-only-field-key-dev-only-field-key"
-LANGUAGES = ["en", "hi", "ml", "ta", "te", "kn", "bn", "mr"]
+LANGUAGES = ["en", "hi", "ml", "ta", "te", "kn", "bn", "mr", "pa", "gu"]
 
 
 class Settings(BaseSettings):

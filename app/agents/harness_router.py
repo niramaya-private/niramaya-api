@@ -24,6 +24,7 @@ class RunIn(BaseModel):
     patient_id: str | None = Field(default=None, max_length=40)
     consult_id: str | None = Field(default=None, max_length=40)
     web: bool = False
+    voice: bool = False  # set by /run/voice: the answer also carries `spoken`, translated into the doctor's language
     language: str | None = Field(default=None, max_length=5)
     history: list[Turn] = Field(default=[], max_length=10)
     conversation_id: str | None = Field(default=None, max_length=40)

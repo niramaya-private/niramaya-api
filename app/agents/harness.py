@@ -61,6 +61,7 @@ class Run:
         self.t = {"plan_ms": 0, "model_ms": 0, "tools_ms": 0}
         self.subject = ""
         self.direct = False
+        self.found_pid = ""  # the one patient patient_search found, kept for the follow up the model may forget
         self.web = False  # set by run() from the doctor's web switch. Web search never runs without it, whatever the model asks for
 
     async def call(self, name: str, args: dict) -> tuple[ToolResult | None, dict]:
@@ -89,6 +90,9 @@ class Run:
         base = len(self.facts)
         self.facts += [(name, f) for f in res.facts]
         self.calls.append({"tool": name, "ok": True})
+        if name == "patient_search" and len(res.facts) == 1:
+            m = re.search(r"patient_id=([0-9a-fA-F-]{36})", getattr(res.facts[0], "internal", "") or "")
+            self.found_pid = m.group(1) if m else ""
         if res.card:
             self.card = res.card
         if res.deterministic or name == "web_search":
@@ -297,6 +301,12 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
                     else:
                         yield ev
                 used_llm = True
+                if r.found_pid and not any(t not in ("patient_search", "kb_search", "case_search", "web_search") for t, _ in r.facts):
+                    # The model found the patient and stopped: it never opened the record. Open it for the doctor with the topics a pre-procedure or "tell me about" question needs.
+                    yield {"type": "step", "name": "provider", "detail": "the patient was found but the record was not opened, so it was opened for you"}
+                    _, step = await r.call("patient_overview", {"patient_id": r.found_pid, "topics": ["allergies", "conditions", "medicines", "labs", "open_items"]})
+                    yield step
+                    r.direct = True
                 if not r.facts:  # the model looked nothing up: let the deterministic planner search so a question with a known route is never refused for no reason
                     yield {"type": "step", "name": "provider", "detail": "the model made no lookup, so the rules based planner searched"}
                     async for ev in _offline(r, q_en, body, history):

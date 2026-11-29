@@ -61,6 +61,7 @@ class Run:
         self.t = {"plan_ms": 0, "model_ms": 0, "tools_ms": 0}
         self.subject = ""
         self.direct = False
+        self.overview: dict[str, set] = {}  # patient id -> topics already read with patient_overview
         self.found_pid = ""  # the one patient patient_search found, kept for the follow up the model may forget
         self.web = False  # set by run() from the doctor's web switch. Web search never runs without it, whatever the model asks for
 
@@ -90,6 +91,8 @@ class Run:
         base = len(self.facts)
         self.facts += [(name, f) for f in res.facts]
         self.calls.append({"tool": name, "ok": True})
+        if name == "patient_overview":
+            self.overview.setdefault(str(args.get("patient_id")), set()).update(args.get("topics") or [])
         if name == "patient_search" and len(res.facts) == 1:
             m = re.search(r"patient_id=([0-9a-fA-F-]{36})", getattr(res.facts[0], "internal", "") or "")
             self.found_pid = m.group(1) if m else ""
@@ -212,6 +215,7 @@ async def _llm_loop(r: Run, q: str, body, history: list[dict]) -> AsyncIterator[
     yield text
 
 
+PREOP = re.compile(r"\b(surger\w*|operat\w+|procedure|anaesthe\w+|anesthe\w+|pre-?op\w*|fit for|fitness|watch out|be careful|before (?:the )?(?:surgery|operation|procedure)|which tests|what tests|tests? (?:to|before|should))\b", re.I)
 PROTECT = re.compile(r"\[\d+\]|\b[A-Z]{2,}[A-Za-z]*\b|\b\d[\d./-]*\s?(?:mg|mcg|g|ml|IU|units?|%)\B|\b\d[\d./-]*\b")
 
 
@@ -235,15 +239,20 @@ async def _translate_safe(text: str, lang: str) -> tuple[str, bool]:
         masked = PROTECT.sub(hold, chunk)
         async with sem:
             out, did = await speech.translate(masked[:900], "en", lang)
-        if not did or not all(f"X{i}Q" in out for i in range(len(held))):
-            return None
-        for i, h in enumerate(held):
-            out = out.replace(f"X{i}Q", h)
-        return out.rstrip() + (" " + cites if cites else "")
+        if did and all(f"X{i}Q" in out for i in range(len(held))):
+            for i, h in enumerate(held):
+                out = out.replace(f"X{i}Q", h)
+            return out.rstrip() + (" " + cites if cites else "")
+        if held:  # the translator mangled a placeholder: try once more unmasked and keep it only if every number, dose and abbreviation survived as written
+            async with sem:
+                out, did = await speech.translate(chunk[:900], "en", lang)
+            if did and all(h in out for h in held):
+                return out.rstrip() + (" " + cites if cites else "")
+        return None
     parts = await asyncio.gather(*(one(c) for c in chunks))
     if not chunks or any(p is None for p in parts):
         return text, False
-    return " ".join(parts), True
+    return " ".join(parts).replace("ਃ", ":"), True  # Sarvam writes a visarga where Punjabi wants a colon
 
 
 async def _small_talk(q: str, kind: str, lang: str | None) -> dict:
@@ -307,6 +316,14 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
                     _, step = await r.call("patient_overview", {"patient_id": r.found_pid, "topics": ["allergies", "conditions", "medicines", "labs", "open_items"]})
                     yield step
                     r.direct = True
+                if PREOP.search(q_en) and len(r.overview) == 1:  # surgery, anaesthesia, "watch out for", "tests before": the doctor needs the whole safety picture, not only the topics the model picked
+                    pid, have = next(iter(r.overview.items()))
+                    missing = [t for t in ("allergies", "conditions", "medicines", "labs", "open_items") if t not in have]
+                    if missing:
+                        yield {"type": "step", "name": "provider", "detail": "a procedure question: the rest of the safety picture was read too"}
+                        _, step = await r.call("patient_overview", {"patient_id": pid, "topics": missing})
+                        yield step
+                        r.direct = True
                 if not r.facts:  # the model looked nothing up: let the deterministic planner search so a question with a known route is never refused for no reason
                     yield {"type": "step", "name": "provider", "detail": "the model made no lookup, so the rules based planner searched"}
                     async for ev in _offline(r, q_en, body, history):

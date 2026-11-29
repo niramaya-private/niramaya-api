@@ -10,7 +10,7 @@ import time
 from collections.abc import AsyncIterator
 
 from app.agents import lang as lang_mod, routing, smalltalk, voice_text
-from app.agents.chat import DISCLAIMER, NUMBERS, TRY_PATIENT, UNSAFE_WORD, is_emergency
+from app.agents.chat import DISCLAIMER, NUMBERS, TRY_PATIENT, is_emergency
 from app.agents.harness import Run, _finalize, _sentences, _tool_message, _translate_safe
 from app.agents.toolkit import REGISTRY, Ctx
 from app.config import LANGUAGES

@@ -14,6 +14,7 @@ WORDS = {
     "last_visit": ["last visit", "previous visit", "last prescription"],
 }
 BRIEF = re.compile(r"\b(brief|pre-?visit|previsit|summary|summari[sz]e|overview|prepare|recap|history|everything|all about|full)\b", re.I)
+RUNDOWN = re.compile(r"\b(rundown|run down|run-down|snapshot|at a glance|quick look|quick summary|short summary|tell me about|who is|what do we know)\b", re.I)
 COMPLEX = re.compile(r"\b(interact\w*|safe|safety|unsafe|together|combine\w*|compare|trend|why|should|can i|could|procedure|surgery|draft|prescribe|order|message|remind\w*|since|between|change\w*|risk|worse|better|improv\w*)\b", re.I)
 
 
@@ -30,6 +31,8 @@ def fast_topics(q: str) -> list[str] | None:
     if len(q.split()) > 30 or BRIEF.search(q) or COMPLEX.search(q):
         return None
     t = topics_in(q)
+    if not t and RUNDOWN.search(q):  # "a quick rundown of this patient": the four things a doctor wants first, composed from the record
+        return [x for x in ("allergies", "conditions", "medicines", "open_items") if x in TOPICS]
     return t or None
 
 

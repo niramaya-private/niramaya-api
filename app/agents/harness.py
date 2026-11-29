@@ -51,8 +51,15 @@ class Run:
         self.ctx, self.facts, self.notes, self.card, self.calls, self.steps = ctx, [], [], None, [], []
         self.deterministic_notes: list[str] = []
         self.last_error = ""
+        self.web = False  # set by run() from the doctor's web switch. Web search never runs without it, whatever the model asks for
 
     async def call(self, name: str, args: dict) -> tuple[ToolResult | None, dict]:
+        if name == "web_search" and not self.web:
+            self.calls.append({"tool": name, "ok": False, "code": "WEB_OFF"})
+            self.last_error = "Web search is switched off for this question. Use the patient record or the knowledge base."
+            step = {"type": "step", "name": name, "detail": "web search is off, nothing was searched", "ok": False}
+            self.steps.append({"name": name, "detail": step["detail"]})
+            return None, step
         try:
             res = await run_tool(self.ctx, name, args)
         except AppError as exc:
@@ -216,6 +223,7 @@ async def run(ctx: Ctx, body, history: list[dict]) -> AsyncIterator[dict]:
         yield await _small_talk(q, kind, getattr(body, "language", None))
         return
     r = Run(ctx)
+    r.web = bool(getattr(body, "web", False))
     r.problem = None
     provider = llm.provider_name()
     note = None

@@ -62,6 +62,7 @@ def _sse(ev: dict) -> str:
 async def run_voice(body: RunIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
     """The same run as /api/agent/run (same events, same audit, same log), plus a `spoken` event just before the answer: the sentences worth reading aloud,
     short and without source markers, and a `timing` event before `done` with the milliseconds to the first step and to the answer."""
+    body.voice = True
     inner = await harness_router.run(body, principal, session)
     source = inner.body_iterator
     t0 = time.monotonic()
@@ -77,7 +78,8 @@ async def run_voice(body: RunIn, principal: Principal = Depends(doctor), session
                 marks["answer_ms"] = now
                 try:
                     data = json.loads(text.split("data:", 1)[1].strip())
-                    yield _sse({"type": "spoken", **voice_text.spoken(data.get("answer", ""), body.language or "en")})
+                    sp = data.get("spoken")
+                    yield _sse({"type": "spoken", **({"sentences": [sp], "truncated": True} if sp else voice_text.spoken(data.get("answer_en") or data.get("answer", ""), data.get("answer_language") or "en"))})
                 except (ValueError, IndexError):
                     pass
             elif text.startswith("event: done"):

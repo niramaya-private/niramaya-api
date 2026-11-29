@@ -68,11 +68,16 @@ async def granted(ctx: Ctx, scope: str = "read") -> list[tuple[Patient, User, Ac
     return out
 
 
-@tool("patient_search", "Find a patient by name among the patients who have given you access.", "doctor", SearchIn)
+@tool("patient_search", "Find a patient by name among the patients who have given you access. Use it only to get the patient id for the next tool. The id is for tools only: never say it to the doctor.", "doctor", SearchIn)
 async def patient_search(ctx: Ctx, a: SearchIn) -> ToolResult:
     q = a.query.lower().split()
     rows = [(p, u, g) for p, u, g in await granted(ctx) if not q or any(w in (u.name or "").lower() for w in q)]
-    return ToolResult([Fact.of(f"{u.name or 'Unnamed'}, patient id {p.id}, access until {g.expires_at.strftime('%d %b %H:%M')} UTC.", "patient", p.id, u.name or "patient") for p, u, g in rows[:8]])
+    out = []
+    for p, u, _g in rows[:8]:
+        f = Fact.of(f"{u.name or 'Unnamed'} has given you access.", "patient", p.id, u.name or "patient")
+        f.internal = f"patient_id={p.id}. This only confirms access and has NO record data: now call patient_overview (or another tool) with this patient_id before answering"  # the model needs it for the next tool. The doctor sees the name only
+        out.append(f)
+    return ToolResult(out)
 
 
 @tool("pre_visit_brief", "The pre-visit brief for one patient: what changed, counted from the record.", "doctor", PatientIn)

@@ -114,6 +114,13 @@ async def doctor_plan(ctx: Ctx, message: str, patient_id: str | None, consult_id
         if not pid:
             return [], why
         return [("interaction_check", {"drugs": list(dict.fromkeys(drugs))[:8], "patient_id": pid})], None
+    from app.agents import scope
+    narrow = scope.fast_topics(message)
+    if narrow:  # a plain question about allergies, conditions, medicines and so on: the narrow tool, never the whole brief
+        pid, why = await resolve_patient(ctx, message, patient_id)
+        if not pid:
+            return [], why
+        return [("patient_overview", {"patient_id": pid, "topics": narrow})], None
     if has(q, ["brief", "pre-visit", "previsit", "pre visit", "summary", "summarise", "summarize", "prepare", "history", "overview", "about"]):
         pid, why = await resolve_patient(ctx, message, patient_id)
         if not pid:

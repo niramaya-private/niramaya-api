@@ -1,4 +1,4 @@
-"""Text embeddings, 256 dimensions. OpenRouter (OPENROUTER_EMBED_MODEL, `dimensions` 256) when OPENROUTER_API_KEY is set, else an offline hashing embedding.
+"""Text embeddings, 256 dimensions. Gemini (GEMINI_EMBED_MODEL, `dimensions` 256) when GEMINI_API_KEY is set, else an offline hashing embedding.
 The fake is a bag of hashed words and word pairs, so it matches on shared vocabulary, not on meaning."""
 import hashlib
 import logging
@@ -6,7 +6,7 @@ import math
 import re
 
 from app.config import get_settings
-from app.providers import openrouter
+from app.providers import gemini
 
 log = logging.getLogger("niramaya.embed")
 DIM = 256
@@ -33,7 +33,7 @@ def fake_embed(text: str) -> list[float]:
 
 
 def status() -> dict:
-    return {"provider": "openrouter" if openrouter.configured() else "offline-hash", "model": get_settings().openrouter_embed_model, "dim": DIM}
+    return {"provider": "gemini" if gemini.configured() else "offline-hash", "model": get_settings().gemini_embed_model, "dim": DIM}
 
 
 def _fit(v: list[float]) -> list[float]:
@@ -48,15 +48,15 @@ def _fit(v: list[float]) -> list[float]:
 async def embed(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
-    if not openrouter.configured():
+    if not gemini.configured():
         return [fake_embed(t) for t in texts]
     try:
-        res = await openrouter.post("/embeddings", {"model": get_settings().openrouter_embed_model, "input": texts,
+        res = await gemini.post("/embeddings", {"model": get_settings().gemini_embed_model, "input": texts,
                                                     "dimensions": DIM, "encoding_format": "float"}, timeout=45)
-        rows = sorted(res["data"], key=lambda e: e["index"])
+        rows = sorted(res["data"], key=lambda e: e.get("index", 0)) if all("index" in e for e in res["data"]) else list(res["data"])  # Google omits index, order is input order
         if len(rows) != len(texts):
             raise ValueError("count mismatch")
         return [_fit(e["embedding"]) for e in rows]
-    except (openrouter.OpenRouterError, KeyError, TypeError, ValueError) as exc:
+    except (gemini.GeminiError, KeyError, TypeError, ValueError) as exc:
         log.warning("embedding failed: %s", type(exc).__name__)
         raise EmbedError("Embeddings are unavailable.") from exc

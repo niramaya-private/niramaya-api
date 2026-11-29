@@ -1,4 +1,4 @@
-"""One small OpenRouter client shared by chat, OCR and embeddings, with a circuit breaker.
+"""One small Gemini client shared by chat, OCR and embeddings, with a circuit breaker.
 
 Every model call in the API goes through post(). The key travels in a header only and is never logged, request bodies are never logged.
 Three failures in a row (5xx, 429, 402 or network) open the breaker for BREAKER_OPEN_S seconds: calls then fail fast with code OPEN
@@ -10,13 +10,13 @@ import httpx
 
 from app.config import get_settings
 
-log = logging.getLogger("niramaya.openrouter")
+log = logging.getLogger("niramaya.gemini")
 BREAKER_FAILS = 3
 BREAKER_OPEN_S = 30.0
 _state = {"fails": 0, "open_until": 0.0}
 
 
-class OpenRouterError(Exception):
+class GeminiError(Exception):
     """code is one of OPEN, QUOTA, KEY_REJECTED, HTTP, NETWORK, BAD_RESPONSE."""
 
     def __init__(self, code: str, status: int | None = None):
@@ -26,7 +26,7 @@ class OpenRouterError(Exception):
 
 def configured() -> bool:
     """True when a model key is set. The single check every feature uses."""
-    return bool(get_settings().openrouter_api_key)
+    return bool(get_settings().gemini_api_key)
 
 
 def breaker_state() -> str:
@@ -50,33 +50,33 @@ def reset() -> None:
 
 def status() -> dict:
     s = get_settings()
-    return {"configured": configured(), "breaker": breaker_state(), "base_url": s.openrouter_base_url,
-            "models": {"chat": s.openrouter_model, "ocr": s.openrouter_ocr_model, "embeddings": s.openrouter_embed_model}}
+    return {"configured": configured(), "breaker": breaker_state(), "base_url": s.gemini_base_url,
+            "models": {"chat": s.gemini_model, "ocr": s.gemini_ocr_model, "embeddings": s.gemini_embed_model}}
 
 
 async def post(path: str, body: dict, timeout: float = 60) -> dict:
-    """POST to OpenRouter and return the JSON object. Raises OpenRouterError, never anything from httpx."""
+    """POST to Gemini and return the JSON object. Raises GeminiError, never anything from httpx."""
     s = get_settings()
     if breaker_state() == "open":
-        raise OpenRouterError("OPEN")
+        raise GeminiError("OPEN")
     try:
         async with httpx.AsyncClient(timeout=timeout) as c:
-            r = await c.post(s.openrouter_base_url.rstrip("/") + path, json=body,
-                             headers={"Authorization": f"Bearer {s.openrouter_api_key}", "X-Title": "Niramaya"})
+            r = await c.post(s.gemini_base_url.rstrip("/") + path, json=body,
+                             headers={"Authorization": f"Bearer {s.gemini_api_key}"})
         r.raise_for_status()
         data = r.json()
         if not isinstance(data, dict) or data.get("error"):
             raise ValueError("error body")
     except httpx.HTTPStatusError as exc:
         st = exc.response.status_code
-        log.warning("openrouter %s failed: HTTP %s", path, st)
+        log.warning("gemini %s failed: HTTP %s", path, st)
         if st in (402, 429) or st >= 500:
             _record(False)
         code = "QUOTA" if st in (402, 429) else "KEY_REJECTED" if st in (401, 403) else "HTTP"
-        raise OpenRouterError(code, st) from exc
+        raise GeminiError(code, st) from exc
     except (httpx.HTTPError, ValueError) as exc:
-        log.warning("openrouter %s failed: %s", path, type(exc).__name__)
+        log.warning("gemini %s failed: %s", path, type(exc).__name__)
         _record(False)
-        raise OpenRouterError("NETWORK" if isinstance(exc, httpx.HTTPError) else "BAD_RESPONSE") from exc
+        raise GeminiError("NETWORK" if isinstance(exc, httpx.HTTPError) else "BAD_RESPONSE") from exc
     _record(True)
     return data

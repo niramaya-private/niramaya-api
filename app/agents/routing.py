@@ -67,7 +67,7 @@ async def resolve_patient(ctx: Ctx, message: str, given: str | None):
         return str(hits[0][0].id), None
     if len(hits) > 1:
         return None, "More than one patient matches: " + ", ".join(u.name for _, u in hits) + ". Say the full name."
-    return None, "I could not tell which patient you mean. Name a patient who has given you access, or open their chart first."
+    return None, "I could not find that patient among the people who have given you access right now. Their access may have expired or been revoked: ask them to share their code again, or open their chart first."
 
 
 async def doctor_plan(ctx: Ctx, message: str, patient_id: str | None, consult_id: str | None) -> tuple[list[tuple[str, dict]], str | None]:

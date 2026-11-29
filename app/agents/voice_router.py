@@ -23,11 +23,13 @@ from app.providers import speech
 router = APIRouter(prefix="/api/agent", tags=["agent"])
 log = logging.getLogger("niramaya.agent.voice")
 doctor = require_role("doctor")
+voice_user = require_role("doctor", "patient")  # the patient app speaks to the assistant too
 MAX_AUDIO = 3 * 1024 * 1024
 MAX_SECONDS = 30  # the speech provider's limit for one short request
 MAX_SPEAK = 1500
 VOICE_LIMIT = 20  # per minute per doctor for transcribe
 SPEAK_LIMIT = 90  # per minute for speak: one answer is read in several short sentences, one call each
+SIBLINGS = ("pa", "gu", "mr")  # languages the automatic detection confuses with Hindi
 SIMULATED_TEXT = "[simulated transcript: no speech key is set] Voice input works, but no speech provider is configured."
 
 
@@ -72,7 +74,7 @@ async def _read_body(request: Request) -> bytes:
 
 @router.post("/transcribe")
 async def transcribe(request: Request, response: Response, lang: str | None = Query(default=None, description="auto or one of the supported language codes"),
-                     principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+                     principal: Principal = Depends(voice_user), session: AsyncSession = Depends(get_session)):
     """Body: the raw audio (webm, ogg, wav, mp3 or mp4, up to 3 MB). Returns {text, language, engine, simulated}."""
     code = _lang(lang)
     rate(principal.user_id, "transcribe", VOICE_LIMIT)
@@ -95,6 +97,13 @@ async def transcribe(request: Request, response: Response, lang: str | None = Qu
         t = await speech.transcribe(pcm, code)
     except speech.SpeechError:
         raise AppError("STT_UNAVAILABLE", "Speech recognition is unavailable. Type your question instead.", status=503)
+    if principal.role == "patient" and code is None and (t.language or "") == "hi" and t.engine != "fake" and principal.user.preferred_language in SIBLINGS:
+        try:  # Sarvam's automatic detection hears Punjabi, Gujarati and Marathi as Hindi (Devanagari text): the profile language decides, one more short call
+            again = await speech.transcribe(pcm, principal.user.preferred_language)
+            if again.text:
+                t = again
+        except speech.SpeechError:
+            pass
     t_stt = time.perf_counter()
     stages = {"read": round((t_read - t0) * 1000), "convert": round((t_conv - t_read) * 1000), "stt": round((t_stt - t_conv) * 1000)}
     response.headers["Server-Timing"] = timing_header(stages)
@@ -105,7 +114,7 @@ async def transcribe(request: Request, response: Response, lang: str | None = Qu
         text, language = SIMULATED_TEXT, "en"
     if not text:
         raise AppError("NO_SPEECH", "I could not hear anything. Please try again.", status=422)
-    add_audit(session, "agent.transcribe", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="agent_voice", ip=principal.ip,
+    add_audit(session, "agent.transcribe", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="agent_voice", ip=principal.ip,
               details={"bytes": len(body), "seconds": round(len(pcm) / 32000, 1), "lang": code or "auto", "language": language, "engine": t.engine, "simulated": simulated, "chars": len(text)})  # never the text
     await session.commit()
     return ok({"text": text, "language": language, "engine": t.engine, "simulated": simulated},
@@ -134,7 +143,7 @@ class SpeakIn(BaseModel):
 
 
 @router.post("/speak")
-async def speak(body: SpeakIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+async def speak(body: SpeakIn, principal: Principal = Depends(voice_user), session: AsyncSession = Depends(get_session)):
     """Reads the text aloud. The text is sent to the speech provider (Sarvam) when a key is set, so the web page keeps this off by default.
     Returns the audio bytes (audio/wav). X-Simulated: 1 means the offline stand-in tone voice was used."""
     rate(principal.user_id, "speak", SPEAK_LIMIT)
@@ -145,7 +154,7 @@ async def speak(body: SpeakIn, principal: Principal = Depends(doctor), session: 
         wav, engine = await speech.synthesize(text, language)
     except speech.SpeechError:
         raise AppError("TTS_UNAVAILABLE", "Text to speech is unavailable. Read the answer on screen.", status=503)
-    add_audit(session, "agent.speak", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="agent_voice", ip=principal.ip,
+    add_audit(session, "agent.speak", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="agent_voice", ip=principal.ip,
               details={"chars": len(text), "clipped": len(body.text) > MAX_SPEAK, "language": language, "engine": engine, "simulated": engine == "fake"})  # never the text
     await session.commit()
     headers = {"Cache-Control": "no-store", "Server-Timing": timing_header({"tts": round((time.perf_counter() - t0) * 1000)}), "X-Engine": engine, "X-Language": language, "X-Simulated": "1" if engine == "fake" else "0"}

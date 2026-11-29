@@ -1,5 +1,5 @@
 """The quick voice routes: live transcription over a socket, streamed speech, a spoken-sentences run and a connection warm-up.
-They sit beside voice_router.py (which includes this router) and use the same doctor-only rules: no text is ever logged or audited, only sizes."""
+They sit beside voice_router.py (which includes this router) and use the same same rules for doctors and patients: no text is ever logged or audited, only sizes."""
 import asyncio
 import json
 import logging
@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.agents import harness_router, voice_text
 from app.agents.harness_router import RunIn
 from app.agents.toolkit import rate
-from app.agents.voice_router import MAX_SPEAK, SPEAK_LIMIT, SpeakIn, _lang, doctor, timing_header
+from app.agents.voice_router import MAX_SPEAK, SPEAK_LIMIT, SpeakIn, _lang, timing_header, voice_user
 from app.audit.service import add_audit
 from app.config import LANGUAGES, get_settings
 from app.core.deps import Principal
@@ -28,13 +28,13 @@ log = logging.getLogger("niramaya.agent.voice")
 
 
 @router.post("/speak/warm")
-async def warm(principal: Principal = Depends(doctor)):
+async def warm(principal: Principal = Depends(voice_user)):
     """Opens the connections to the speech providers ahead of time, so the first spoken answer does not wait for TLS. The page calls it once when it loads."""
     return ok({"warmed": await speech_http.warm()})
 
 
 @router.post("/speak/stream")
-async def speak_stream(body: SpeakIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+async def speak_stream(body: SpeakIn, principal: Principal = Depends(voice_user), session: AsyncSession = Depends(get_session)):
     """Reads one short text aloud as raw PCM (16 bit, mono, little endian) that starts arriving with the first audio from the provider, not after it is all made.
     The sample rate is in X-Sample-Rate. The web app plays the chunks as they arrive and queues the next sentence behind them."""
     rate(principal.user_id, "speak", SPEAK_LIMIT)
@@ -45,7 +45,7 @@ async def speak_stream(body: SpeakIn, principal: Principal = Depends(doctor), se
     except speech.SpeechError:
         from app.core.errors import AppError
         raise AppError("TTS_UNAVAILABLE", "Text to speech is unavailable. Read the answer on screen.", status=503)
-    add_audit(session, "agent.speak", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="agent_voice", ip=principal.ip,
+    add_audit(session, "agent.speak", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="agent_voice", ip=principal.ip,
               details={"chars": len(text), "clipped": len(body.text) > MAX_SPEAK, "language": language, "engine": engine, "simulated": engine == "fake", "stream": True, "cached": bool(t.get("cache"))})
     await session.commit()
     log.info("voice.speak.stream %s", {"engine": engine, "chars": len(text), "language": language, **t})
@@ -59,7 +59,7 @@ def _sse(ev: dict) -> str:
 
 
 @router.post("/run/voice")
-async def run_voice(body: RunIn, principal: Principal = Depends(doctor), session: AsyncSession = Depends(get_session)):
+async def run_voice(body: RunIn, principal: Principal = Depends(voice_user), session: AsyncSession = Depends(get_session)):
     """The same run as /api/agent/run (same events, same audit, same log), plus a `spoken` event just before the answer: the sentences worth reading aloud,
     short and without source markers, and a `timing` event before `done` with the milliseconds to the first step and to the answer."""
     body.voice = True

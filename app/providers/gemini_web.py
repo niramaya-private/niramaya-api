@@ -29,6 +29,8 @@ async def search(question: str, system: str, timeout: float = 45) -> tuple[str, 
         cand = r.json()["candidates"][0]
         text = "".join(p.get("text", "") for p in cand["content"]["parts"]).strip()
         chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+        um = r.json().get("usageMetadata") or {}
+        gemini.note_usage("web", um.get("promptTokenCount", 0), (um.get("candidatesTokenCount") or 0) + (um.get("thoughtsTokenCount") or 0))
     except httpx.HTTPStatusError as exc:
         st = exc.response.status_code
         log.warning("gemini web search failed: HTTP %s", st)

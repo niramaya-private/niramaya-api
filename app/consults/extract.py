@@ -181,14 +181,21 @@ def _word(w: str, t: str) -> bool:
     return bool(re.search(r"(?<![\w])" + re.escape(w.lower()) + r"(?![\w])", t))
 
 
+def guessed_patient(x: dict) -> bool:
+    """A line a program labelled Patient (guess, voice or cluster). One microphone hears both people, so the doctor's own orders are
+    often labelled Patient. Only a label the doctor set by hand, or a typed line, is trusted to exclude a line from the orders."""
+    return x["speaker"] == "patient" and x.get("by") in ("guess", "cluster", "voice")
+
+
 def _seqs(segs: list[dict], pred) -> list[int]:
     return [x["seq"] for x in segs if pred(x)]
 
 
 def extract_rules_segments(segs: list[dict]) -> dict:
     """segs: [{seq, speaker, text}]. The deterministic reader, with the transcript line numbers every item came from.
-    A line the doctor marked as Patient never turns into a medicine, diagnosis, advice, test or follow up."""
-    clin = [x for x in segs if x["speaker"] != "patient" and x["text"].strip()]
+    A line the doctor marked as Patient by hand never turns into a medicine, diagnosis, advice, test or follow up. A line only guessed to be
+    the patient's still can, and the medicines from it are flagged for the doctor to check."""
+    clin = [x for x in segs if (x["speaker"] != "patient" or guessed_patient(x)) and x["text"].strip()]
     r = extract_rules("\n".join(x["text"] for x in clin)) if clin else extract_rules("")
     src: dict[str, dict[str, list[int]]] = {k: {} for k in ("complaints", "history", "examination", "diagnosis", "advice", "tests", "medicines", "procedures", "follow_up")}
 
@@ -241,6 +248,8 @@ def extract_rules_segments(segs: list[dict]) -> dict:
         m["source_seqs"] = seqs
         src["medicines"][ikey(g or m["name"])] = seqs
         m["route"] = next((lab for pat, lab in ROUTE if pat.search(m.get("source_text") or "")), None)
+        if any(guessed_patient(x) for x in clin if x["seq"] in seqs) and "speaker_unverified" not in m.get("needs_review", []):
+            m["needs_review"] = [*m.get("needs_review", []), "speaker_unverified"]
         m["instructions"] = None
     if r["follow_up_days"]:
         src["follow_up"]["follow_up"] = _seqs(clin, lambda x: bool(FOLLOW.search(_digits(x["text"]))))

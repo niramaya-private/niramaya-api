@@ -28,7 +28,10 @@ SHOW = 3
 PASSIVE = ("steps", "sleep_hours", "weight")
 
 
-def _tile(key: str, href: str, rows: list[dict], count: int | None = None) -> dict:
+def _tile(key: str, href: str, rows: list[dict], count: int | None = None, roster: bool = False) -> dict:
+    """`roster` tiles point at the patient list narrowed to the patients concerned, so the count and the list agree."""
+    if roster and rows:
+        href = "/patients?why=" + key + "&only=" + ",".join(dict.fromkeys(str(r["patient_id"]) for r in rows))
     return {"key": key, "count": len(rows) if count is None else count, "href": href, "items": rows[:SHOW]}
 
 
@@ -70,7 +73,7 @@ async def attention(principal: Principal = Depends(doctor), session: AsyncSessio
     docs = (await session.scalars(select(Document).join(Patient, Patient.id == Document.patient_id).where(
         Document.patient_id.in_(ids), Document.deleted_at.is_(None), Document.created_at > now - timedelta(days=3), Document.uploaded_by_user_id == Patient.user_id)
         .order_by(Document.created_at.desc()))).all() if ids else []
-    tiles.append(_tile("documents", "/inbox?tab=results", [item(d.patient_id, d.filename, d.created_at, f"/patients/{d.patient_id}?tab=records") for d in docs]))
+    tiles.append(_tile("documents", "/inbox?tab=results", [item(d.patient_id, d.filename, d.created_at, f"/patients/{d.patient_id}?tab=records&section=documents") for d in docs]))
 
     vit = (await session.scalars(select(Vital).where(Vital.patient_id.in_(ids), Vital.measured_at > now - timedelta(days=2), Vital.type.notin_(PASSIVE),
                                                      Vital.source.in_(("manual", "healthkit", "device"))).order_by(Vital.measured_at.desc()))).all() if ids else []
@@ -83,17 +86,17 @@ async def attention(principal: Principal = Depends(doctor), session: AsyncSessio
         if cur is None or (f == "critical" and cur[1] != "critical"):
             worst[v.patient_id] = (v, f)
     tiles.append(_tile("vitals", "/patients", [item(p, f"{v.type} {v.value:g}{'/' + format(v.value2, 'g') if v.value2 else ''} {f}", v.measured_at, f"/patients/{p}?tab=monitoring", flag=f, type=v.type)
-                                               for p, (v, f) in sorted(worst.items(), key=lambda kv: kv[1][1] != "critical")]))
+                                               for p, (v, f) in sorted(worst.items(), key=lambda kv: kv[1][1] != "critical")], roster=True))
 
     today = datetime.now(TZ).date()
     missed = await _missed(session, ids, today)
-    tiles.append(_tile("doses", "/patients", [item(p, str(n), None, f"/patients/{p}?tab=medicines", count=n) for p, n in sorted(missed.items(), key=lambda kv: -kv[1])]))
+    tiles.append(_tile("doses", "/patients", [item(p, str(n), None, f"/patients/{p}?tab=medicines", count=n) for p, n in sorted(missed.items(), key=lambda kv: -kv[1])], roster=True))
 
     chk = (await session.scalars(select(PrevisitCheckin).where(PrevisitCheckin.patient_id.in_(ids), PrevisitCheckin.brief_status != "confirmed").order_by(PrevisitCheckin.created_at))).all() if ids else []
-    tiles.append(_tile("checkins", "/patients", [item(c.patient_id, "checkin", c.created_at, f"/patients/{c.patient_id}?tab=checkin") for c in chk]))
+    tiles.append(_tile("checkins", "/patients", [item(c.patient_id, "checkin", c.created_at, f"/patients/{c.patient_id}?tab=checkin") for c in chk], roster=True))
     vax = (await session.scalars(select(Vaccination).where(Vaccination.patient_id.in_(ids), Vaccination.status == "draft", Vaccination.deleted_at.is_(None),
                                                            Vaccination.source == "patient").order_by(Vaccination.created_at))).all() if ids else []
-    tiles.append(_tile("vaccinations", "/patients", [item(v.patient_id, v.vaccine, v.created_at, f"/patients/{v.patient_id}?tab=records") for v in vax]))
+    tiles.append(_tile("vaccinations", "/patients", [item(v.patient_id, v.vaccine, v.created_at, f"/patients/{v.patient_id}?tab=records&section=vaccines") for v in vax], roster=True))
     refs = (await session.execute(select(Referral, User.name).join(Patient, Patient.id == Referral.patient_id).join(User, User.id == Patient.user_id).where(
         Referral.to_doctor_id == uid, Referral.status == "patient_accepted"))).all()
     tiles.append(_tile("referrals", "/referrals", [{"patient_id": r.patient_id, "name": n, "label": r.urgency, "at": r.updated_at, "href": f"/referrals/{r.id}"} for r, n in refs]))

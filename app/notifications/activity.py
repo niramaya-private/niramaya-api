@@ -37,7 +37,7 @@ async def _recent(session: AsyncSession, user_id, kind: str, patient_id, key: st
     return any(key is None or (n.params or {}).get("key") == key for n in rows)
 
 
-async def tell_doctors(session: AsyncSession, patient: Patient, kind: str, params: dict, frame: tuple[str, dict], *, tab: str,
+async def tell_doctors(session: AsyncSession, patient: Patient, kind: str, params: dict, frame: tuple[str, dict], *, tab: str, section: str | None = None,
                        only: list[uuid.UUID] | None = None, key: str | None = None, quiet: bool = False) -> None:
     """One notification per doctor with access (deduplicated), plus the live frame and an attention.update so the
     dashboard refetches. `quiet` sends the frames without a bell item (a routine dose log)."""
@@ -48,7 +48,7 @@ async def tell_doctors(session: AsyncSession, patient: Patient, kind: str, param
     for uid in ids:
         if not quiet and not await _recent(session, uid, kind, patient.id, key):
             await notify(session, uid, "doctor", kind, patient_id=patient.id, params={"who": pat_user.name, "key": key, **params},
-                         target={"screen": "patient", "id": str(patient.id), "tab": tab})
+                         target={"screen": "patient", "id": str(patient.id), "tab": tab, **({"section": section} if section else {})})
         live.append((uid, "doctor"))
     if live:
         defer(session, push_events, live, [(frame[0], {"patient_id": str(patient.id), **frame[1]}),
@@ -56,7 +56,14 @@ async def tell_doctors(session: AsyncSession, patient: Patient, kind: str, param
 
 
 async def document_uploaded(session: AsyncSession, doc, patient: Patient) -> None:
-    await tell_doctors(session, patient, "document_uploaded", {"filename": doc.filename[:60]}, ("document.new", {"document_id": str(doc.id)}), tab="records")
+    await tell_doctors(session, patient, "document_uploaded", {"filename": doc.filename[:60]}, ("document.new", {"document_id": str(doc.id)}), tab="records", section="documents")
+
+
+async def results_ready(session: AsyncSession, doc, count: int) -> None:
+    """Read a patient's upload finished and found lab values: they wait for the doctor as Draft."""
+    patient = await session.get(Patient, doc.patient_id)
+    await tell_doctors(session, patient, "results_ready", {"count": count}, ("results.ready", {"document_id": str(doc.id), "count": count}),
+                       tab="records", section="results", key=str(doc.id))
 
 
 async def checkin_submitted(session: AsyncSession, patient: Patient, appointment=None) -> None:
@@ -66,7 +73,7 @@ async def checkin_submitted(session: AsyncSession, patient: Patient, appointment
 
 
 async def vaccination_added(session: AsyncSession, patient: Patient, vax) -> None:
-    await tell_doctors(session, patient, "vaccination_added", {"vaccine": vax.vaccine[:60]}, ("vaccination.new", {"vaccination_id": str(vax.id)}), tab="records")
+    await tell_doctors(session, patient, "vaccination_added", {"vaccine": vax.vaccine[:60]}, ("vaccination.new", {"vaccination_id": str(vax.id)}), tab="records", section="vaccines")
 
 
 async def vitals_flagged(session: AsyncSession, patient: Patient, worst: dict[str, tuple[str, float, float | None]]) -> None:

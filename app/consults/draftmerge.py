@@ -38,6 +38,8 @@ def review(m: dict) -> list[str]:
         out.append("frequency")
     if m.get("matched") is False:
         out.append("unknown drug")
+    if m.get("speaker_unverified"):
+        out.append("speaker_unverified")  # cleared when the doctor edits the medicine
     return out
 
 
@@ -72,6 +74,8 @@ def after_edit(old: dict | None, new: dict, touched: list[str] | None = None) ->
             ref = f"{sec}:{k}"
             if k not in o or (sec == "medicines" and _med_changed(o[k], item)):
                 owned.add(ref)
+                if sec == "medicines":
+                    item["speaker_unverified"] = False
             dismissed.discard(ref)
         for k in o:
             if k not in n:

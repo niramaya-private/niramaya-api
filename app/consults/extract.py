@@ -248,8 +248,9 @@ def extract_rules_segments(segs: list[dict]) -> dict:
         m["source_seqs"] = seqs
         src["medicines"][ikey(g or m["name"])] = seqs
         m["route"] = next((lab for pat, lab in ROUTE if pat.search(m.get("source_text") or "")), None)
-        if any(guessed_patient(x) for x in clin if x["seq"] in seqs) and "speaker_unverified" not in m.get("needs_review", []):
-            m["needs_review"] = [*m.get("needs_review", []), "speaker_unverified"]
+        if any(guessed_patient(x) for x in clin if x["seq"] in seqs):
+            m["speaker_unverified"] = True
+            m["needs_review"] = [*m.get("needs_review", []), "speaker_unverified"]  # shown now; draftmerge.review() keeps it on later saves. Kept on the medicine: draftmerge.review() recomputes needs_review from stored fields
         m["instructions"] = None
     if r["follow_up_days"]:
         src["follow_up"]["follow_up"] = _seqs(clin, lambda x: bool(FOLLOW.search(_digits(x["text"]))))

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,7 @@ from app.core.deps import Principal, current_principal
 from app.core.envelope import ok
 from app.core.errors import ValidationError
 from app.db import get_session, utcnow
+from app.clinical.steps import daily_steps
 from app.models import Vital
 from app.patients.access import authorize
 
@@ -117,7 +118,7 @@ def _values(patient_id, i: VitalIn, role: str) -> dict:
 @router.post("/batch", status_code=201)
 async def add_batch(patient_id: str, body: BatchIn, principal: Principal = Depends(current_principal),
                     session: AsyncSession = Depends(get_session)):
-    """HealthKit-style upload. Re-sending the same (source, external_id) is safe: duplicates are skipped."""
+    """HealthKit-style upload. Re-sending the same (source, external_id) is safe: an identical row is skipped, a healthkit row whose value changed is updated."""
     p = await authorize(session, principal, patient_id, "write", "vitals")
     rows = [_values(p.id, i, principal.role) for i in body.items]
     keyed = [r for r in rows if r["external_id"]]
@@ -128,15 +129,29 @@ async def add_batch(patient_id: str, body: BatchIn, principal: Principal = Depen
             continue
         seen.add(k)
         unique.append(r)
-    inserted = 0
+    inserted = updated = 0
     for r in unique:
-        res = await session.execute(pg_insert(Vital).values(**r).on_conflict_do_nothing(constraint="uq_vital_external"))
-        inserted += res.rowcount or 0
+        stmt = pg_insert(Vital).values(**r)
+        if r["source"] == "healthkit" and r["external_id"]:
+            # Apple Health revises a bucket after it was first read (a watch syncs late, a night of sleep grows),
+            # so the same id with a new value corrects the row instead of being thrown away.
+            stmt = stmt.on_conflict_do_update(
+                constraint="uq_vital_external",
+                set_={"value": stmt.excluded.value, "value2": stmt.excluded.value2, "measured_at": stmt.excluded.measured_at},
+                where=(Vital.value.is_distinct_from(stmt.excluded.value) | Vital.measured_at.is_distinct_from(stmt.excluded.measured_at)
+                       | Vital.value2.is_distinct_from(stmt.excluded.value2)),
+            ).returning(text("(xmax = 0)"))
+            row = (await session.execute(stmt)).first()
+            if row is not None:
+                inserted += 1 if row[0] else 0
+                updated += 0 if row[0] else 1
+        else:
+            inserted += (await session.execute(stmt.on_conflict_do_nothing(constraint="uq_vital_external"))).rowcount or 0
     if principal.role == "patient" and any(r["source"] == "healthkit" for r in unique):
         p.health_synced_at = utcnow()   # server side sync time, survives an app reinstall
     await session.commit()
-    return ok({"received": len(rows), "inserted": inserted, "duplicates": len(rows) - inserted,
-               "keyed": len(keyed)})
+    return ok({"received": len(rows), "inserted": inserted, "updated": updated, "duplicates": len(rows) - inserted - updated,
+               "keyed": len(keyed), "synced_at": p.health_synced_at})
 
 
 @router.post("", status_code=201)
@@ -162,6 +177,19 @@ async def list_vitals(patient_id: str, type: str | None = Query(None), days: int
     rows = (await session.scalars(q.order_by(Vital.measured_at.desc()).limit(limit))).all()
     await session.commit()
     return ok([d(v) for v in rows], {"count": len(rows)})
+
+
+@router.get("/steps/daily")
+async def steps_daily(patient_id: str, days: int = Query(14, ge=1, le=90), principal: Principal = Depends(current_principal),
+                      session: AsyncSession = Depends(get_session)):
+    """Steps per clinic local day (Asia/Kolkata): the sum of that day's hourly totals. A day with no data is absent."""
+    p = await authorize(session, principal, patient_id, "read", "vitals")
+    rows = (await session.scalars(select(Vital).where(Vital.patient_id == p.id, Vital.type == "steps",
+                                                      Vital.measured_at >= utcnow() - timedelta(days=days + 1))
+                                  .order_by(Vital.measured_at))).all()
+    await session.commit()
+    out = daily_steps(rows)[-days:]
+    return ok(out, {"count": len(out), "timezone": "Asia/Kolkata", "latest_sample_at": rows[-1].measured_at if rows else None})
 
 
 @router.get("/summary")

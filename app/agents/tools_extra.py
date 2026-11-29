@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.agents.toolkit import Ctx, Fact, ToolResult, clean, hide, tool
 from app.agents.tools_doctor import PatientIn, card_of
+from app.clinical.steps import daily_steps
 from app.clinical.vitals import SPEC, flag
 from app.core.errors import ValidationError
 from app.db import utcnow
@@ -81,6 +82,11 @@ async def patient_vitals(ctx: Ctx, a: VitalsIn) -> ToolResult:
     out = []
     for t, vs in by.items():
         last, name = vs[-1], t.replace("_", " ")
+        if t == "steps":   # hourly buckets are summed per clinic day so a doctor never reads one hour as the day
+            days = daily_steps(vs)
+            tail = ", ".join(f"{d['date'][5:]}: {d['steps']}" for d in days[-7:])
+            out.append(Fact.of(f"Steps per day, latest {days[-1]['steps']} on {days[-1]['date']} (last reading {last.measured_at.strftime('%H:%M')} UTC, from {last.source}). Last days: {tail}.", "vital", last.id, name))
+            continue
         lo, hi = min(vs, key=lambda x: x.value), max(vs, key=lambda x: x.value)
         out.append(Fact.of(f"{name.capitalize()}: latest {fmt(last)} {last.unit} on {last.measured_at.strftime('%d %b %H:%M')} UTC from {last.source}, marked {flag(t, last.value, last.value2)}. "
                            f"{len(vs)} readings in {a.days} days, lowest {fmt(lo)}, highest {fmt(hi)}.", "vital", last.id, name))

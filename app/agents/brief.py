@@ -6,6 +6,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clinical.steps import daily_steps
 from app.clinical.vitals import flag
 from app.db import utcnow
 from app.models import (Allergy, CareItem, Condition, DoseEvent, LabResult, Medication, Patient, Prescription, PrescriptionItem, User, Vital)
@@ -57,6 +58,10 @@ async def build(session: AsyncSession, patient: Patient) -> dict:
         if not rows:
             continue
         last = rows[0]
+        if typ == "steps":   # hourly buckets: report the latest local day's total
+            day = daily_steps(rows)[-1]
+            vit.append({"type": typ, "last": f"{day['steps']} steps on {day['date']}", "last_at": day["last_at"], "flag": "normal", "readings": len(rows), "abnormal": 0, "cite": _cite("vital", last.id)})
+            continue
         abnormal = sum(1 for r in rows if flag(r.type, r.value, r.value2) != "normal")
         vit.append({"type": typ, "last": f"{last.value:g}" + (f"/{last.value2:g}" if last.value2 is not None else "") + f" {last.unit}", "last_at": last.measured_at,
                     "flag": flag(last.type, last.value, last.value2), "readings": len(rows), "abnormal": abnormal, "cite": _cite("vital", last.id)})

@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.clinical.steps import daily_steps
 from app.clinical.vitals import flag
 from app.core.deps import Principal, require_role
 from app.core.envelope import ok
@@ -60,6 +61,14 @@ async def roster(principal: Principal = Depends(doctor), session: AsyncSession =
             vit[v.patient_id][v.type] = _vital(v)
             if v.type == "blood_glucose":
                 vit[v.patient_id]["glucose"] = vit[v.patient_id][v.type]
+        since_s = now - timedelta(days=2)
+        step_rows = (await session.scalars(select(Vital).where(Vital.patient_id.in_(act), Vital.type == "steps", Vital.measured_at >= since_s).order_by(Vital.measured_at))).all()
+        by_p: dict = defaultdict(list)
+        for v in step_rows:
+            by_p[v.patient_id].append(v)
+        for pid, vs in by_p.items():   # a roster "steps" figure is today's total, not the last hourly bucket
+            day = daily_steps(vs)[-1]
+            vit[pid]["steps"] = {**vit[pid].get("steps", {}), "value": day["steps"], "value2": None, "unit": "count", "measured_at": day["last_at"], "source": vs[-1].source, "flag": "normal", "period": "day"}
         synced = dict((await session.execute(select(Vital.patient_id, func.max(Vital.measured_at)).where(Vital.patient_id.in_(act)).group_by(Vital.patient_id))).all())
         since = now - timedelta(days=7)
         taken = dict((await session.execute(select(DoseEvent.patient_id, func.count()).where(DoseEvent.patient_id.in_(act), DoseEvent.scheduled_at >= since, DoseEvent.status == "taken").group_by(DoseEvent.patient_id))).all())
@@ -98,6 +107,10 @@ async def monitoring(patient_id: str, principal: Principal = Depends(doctor), se
     for t, vs in sorted(by.items()):
         series.append({"type": t, "unit": vs[-1].unit, "source": sorted({v.source for v in vs}), "last_synced_at": max(v.measured_at for v in vs), "count": len(vs),
                        "latest": _vital(vs[-1]), "points": [{"measured_at": v.measured_at, "value": v.value, "value2": v.value2, "flag": flag(v.type, v.value, v.value2)} for v in vs]})
+    for e in series:
+        if e["type"] == "steps":   # the points are hourly buckets: give the doctor the daily totals too
+            e["daily"] = daily_steps(by["steps"])
+            e["latest"] = {**e["latest"], "value": e["daily"][-1]["steps"], "period": "day"}
     last = max((v.measured_at for v in rows), default=None)
     await session.commit()
     return ok({"patient_id": p.id, "days": WINDOW, "last_synced_at": last, "series": series}, {"note": "Readings from the patient's devices and logs. Flags are range markers."})

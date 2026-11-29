@@ -66,7 +66,7 @@ def render(*, rx, items, patient, patient_name: str, doctor_name: str, lang: str
             (L["number"], e(rx.number or "DRAFT")), (L["doctor"], e(doctor_name))]
     advice = "".join(f"<li>{e(a)}</li>" for a in (rx.advice or []))
     diag = ", ".join(e(d) for d in (rx.diagnosis or []))
-    body = f"""<html><head><meta charset='utf-8'><style>{CSS}</style></head><body>
+    body = f"""<html lang="{lang}"><head><meta charset='utf-8'><style>{CSS}</style></head><body>
 <header><div><h1>{e(L['title'])}</h1><div class='clinic'>Niramaya Clinic (demo) &middot; OPD</div></div>
 <div class='clinic' style='text-align:right'>{e(doctor_name)}{'<br>Reg. ' + e(doctor_reg) if doctor_reg else ''}</div></header>
 <div class='meta'>{''.join(f"<div><span class='k'>{k}</span><br>{v}</div>" for k, v in meta)}</div>

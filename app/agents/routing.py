@@ -27,9 +27,9 @@ SUMMARY_WORDS = ["summary", "summarise", "summarize", "overview", "recap", "how 
 
 
 def follow_up_query(q: str, prior: str) -> str:
-    """A very short follow up borrows the last question only when it points back at it ("those drugs", "again"). Otherwise the current
+    """A very short follow up borrows the last question only when it is short (8 words or fewer) and points back at it ("those drugs again", "what about that"). Otherwise the current
     message alone decides, so "thanks" or an unrelated question never inherits the medicines of an earlier safety check."""
-    return f"{prior} {q}" if prior and len(q.split()) < 3 and REFERS_BACK.search(q) else q
+    return f"{prior} {q}" if prior and len(q.split()) <= 8 and REFERS_BACK.search(q) else q
 
 
 def patient_plan(message: str) -> list[tuple[str, dict]]:

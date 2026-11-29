@@ -367,7 +367,7 @@ async def system(principal: Principal = Depends(admin_only())):
 async def agent_health(principal: Principal = Depends(admin_only())):
     """Whether the assistant's providers are configured and how the model circuit breaker stands. No secrets, no patient data."""
     s, st = get_settings(), gemini.status()
-    return ok({"model_configured": st["configured"], "breaker": st["breaker"], "chat_model": st["models"]["chat"], "embedding_model": st["models"]["embeddings"],
+    return ok({"model_configured": st["configured"], "breaker": st["breaker"], "last_error": st["last_error"], "retry_in_s": st["retry_in_s"], "chat_model": st["models"]["chat"], "embedding_model": st["models"]["embeddings"],
                "speech_configured": bool(s.sarvam_api_key)})
 
 

@@ -13,7 +13,7 @@ from app.config import get_settings
 log = logging.getLogger("niramaya.gemini")
 BREAKER_FAILS = 3
 BREAKER_OPEN_S = 30.0
-_state = {"fails": 0, "open_until": 0.0}
+_state: dict = {"fails": 0, "open_until": 0.0, "last_error": None}
 
 
 class GeminiError(Exception):
@@ -37,7 +37,7 @@ def breaker_state() -> str:
 
 def _record(ok: bool) -> None:
     if ok:
-        _state["fails"] = 0
+        _state.update(fails=0, last_error=None)
         return
     _state["fails"] += 1
     if _state["fails"] >= BREAKER_FAILS:
@@ -45,12 +45,19 @@ def _record(ok: bool) -> None:
 
 
 def reset() -> None:
-    _state.update(fails=0, open_until=0.0)
+    _state.update(fails=0, open_until=0.0, last_error=None)
+
+
+def retry_in_s() -> int | None:
+    """Whole seconds until an open breaker lets calls through again, else None."""
+    left = _state["open_until"] - time.monotonic()
+    return max(1, round(left)) if left > 0 else None
 
 
 def status() -> dict:
+    """last_error is the code of the latest failure (never a message or body) until a call succeeds. OPEN fast-fails keep the real cause."""
     s = get_settings()
-    return {"configured": configured(), "breaker": breaker_state(), "base_url": s.gemini_base_url,
+    return {"configured": configured(), "breaker": breaker_state(), "last_error": _state["last_error"], "retry_in_s": retry_in_s(), "base_url": s.gemini_base_url,
             "models": {"chat": s.gemini_model, "ocr": s.gemini_ocr_model, "embeddings": s.gemini_embed_model}}
 
 
@@ -73,10 +80,13 @@ async def post(path: str, body: dict, timeout: float = 60) -> dict:
         if st in (402, 429) or st >= 500:
             _record(False)
         code = "QUOTA" if st in (402, 429) else "KEY_REJECTED" if st in (401, 403) else "HTTP"
+        _state["last_error"] = code
         raise GeminiError(code, st) from exc
     except (httpx.HTTPError, ValueError) as exc:
         log.warning("gemini %s failed: %s", path, type(exc).__name__)
         _record(False)
-        raise GeminiError("NETWORK" if isinstance(exc, httpx.HTTPError) else "BAD_RESPONSE") from exc
+        code = "NETWORK" if isinstance(exc, httpx.HTTPError) else "BAD_RESPONSE"
+        _state["last_error"] = code
+        raise GeminiError(code) from exc
     _record(True)
     return data

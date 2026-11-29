@@ -1,4 +1,4 @@
-"""Rebuild every stored embedding with the provider the environment selects (run after OPENROUTER_API_KEY is set or OPENROUTER_EMBED_MODEL changes, because vectors from different models, and offline hash vectors, are not comparable).
+"""Rebuild every stored embedding with the provider the environment selects (run after GEMINI_API_KEY is set or GEMINI_EMBED_MODEL changes, because vectors from different models, and offline hash vectors, are not comparable).
 
   docker compose exec -T api python -m scripts.reindex_embeddings          # counts only
   docker compose exec -T api python -m scripts.reindex_embeddings --yes    # re-embeds patient chunks, knowledge entries and case memories

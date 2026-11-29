@@ -1,4 +1,4 @@
-"""Lab report extraction. Offline fake (text files only) by default, OpenRouter (OPENROUTER_OCR_MODEL) when OPENROUTER_API_KEY is set."""
+"""Lab report extraction. Offline fake (text files only) by default, Gemini (GEMINI_OCR_MODEL) when GEMINI_API_KEY is set."""
 import base64
 import json
 import logging
@@ -6,7 +6,7 @@ import re
 from dataclasses import dataclass
 
 from app.config import get_settings
-from app.providers import openrouter
+from app.providers import gemini
 
 log = logging.getLogger("niramaya.ocr")
 
@@ -45,9 +45,9 @@ async def extract_labs(data: bytes, mime: str) -> tuple[list[LabDraft], str | No
     """Return (drafts, note). Raises ExtractionError when a configured provider fails."""
     if mime == "text/plain":
         return parse_text(data.decode("utf-8", errors="replace")), None
-    if not openrouter.configured():
+    if not gemini.configured():
         return [], "No OCR provider is configured, so this file was stored but not read."
-    return await _openrouter(data, mime), None
+    return await _gemini(data, mime), None
 
 
 _SCHEMA = {"type": "object", "properties": {"results": {"type": "array", "items": {"type": "object", "properties": {
@@ -60,21 +60,19 @@ _PROMPT = ("Extract every laboratory result from this report. Return only values
 
 
 def _file_part(data: bytes, mime: str) -> dict:
-    url = f"data:{mime};base64,{base64.b64encode(data).decode()}"
-    if mime == "application/pdf":
-        return {"type": "file", "file": {"filename": "report.pdf", "file_data": url}}
-    return {"type": "image_url", "image_url": {"url": url}}
+    """Google's chat endpoint takes PDFs and images alike as an image_url data URI (it has no `file` part)."""
+    return {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"}}
 
 
-async def _openrouter(data: bytes, mime: str) -> list[LabDraft]:
-    body = {"model": get_settings().openrouter_ocr_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens,
+async def _gemini(data: bytes, mime: str) -> list[LabDraft]:
+    body = {"model": get_settings().gemini_ocr_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens,
             "messages": [{"role": "user", "content": [{"type": "text", "text": _PROMPT}, _file_part(data, mime)]}],
             "response_format": {"type": "json_schema", "json_schema": {"name": "lab_results", "strict": True, "schema": _SCHEMA}}}
     try:
-        res = await openrouter.post("/chat/completions", body, timeout=90)
+        res = await gemini.post("/chat/completions", body, timeout=90)
         items = json.loads(res["choices"][0]["message"]["content"])["results"]
         return [LabDraft(i["analyte"], float(i["value"]), i.get("unit"), i.get("ref_low"), i.get("ref_high"))
                 for i in items if i.get("analyte") and i.get("value") is not None]
-    except (openrouter.OpenRouterError, KeyError, IndexError, TypeError, ValueError) as exc:
+    except (gemini.GeminiError, KeyError, IndexError, TypeError, ValueError) as exc:
         log.warning("ocr extraction failed: %s", type(exc).__name__)
         raise ExtractionError("The OCR provider could not read this document.") from exc

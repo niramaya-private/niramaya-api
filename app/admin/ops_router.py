@@ -25,7 +25,7 @@ from app.drugs.catalog import DRUGS, INTERACTIONS, find_drug
 from app.procedures.catalogue import AGENT_LABEL, AGENTS, COND_LABEL, CONDITIONS, HOLD, HOLD_LABEL, LAB_LABEL, PROCEDURES, RULESET
 from app.procedures.rules import HOLD_IDS, MAX_LAB_AGE_DAYS
 from app.privacy.erasure import purge_derived
-from app.providers import openrouter
+from app.providers import gemini
 from app.models import (AccessGrant, AgentAction, Appointment, Approval, AuditLog, BreakGlass, ClinicSetting, Consult, ConsultDraft, Device, DrugBrand, DrugImport, DrugIngredient, DrugPair, Patient, PrivacyRequest, User)
 from app.version import VERSION
 
@@ -360,13 +360,13 @@ async def system(principal: Principal = Depends(admin_only())):
             await c.execute(text("SELECT 1"))
     s = get_settings()
     return ok({"version": VERSION, "env": s.env, "postgres": await ping(pg), "neo4j": await ping(graph.ping), "storage": await ping(storage.ping),
-               "providers": {"openrouter": openrouter.status(), "sarvam": bool(s.sarvam_api_key), "tts": "sarvam"}})
+               "providers": {"gemini": gemini.status(), "sarvam": bool(s.sarvam_api_key), "tts": "sarvam"}})
 
 
 @router.get("/agent/health")
 async def agent_health(principal: Principal = Depends(admin_only())):
     """Whether the assistant's providers are configured and how the model circuit breaker stands. No secrets, no patient data."""
-    s, st = get_settings(), openrouter.status()
+    s, st = get_settings(), gemini.status()
     return ok({"model_configured": st["configured"], "breaker": st["breaker"], "chat_model": st["models"]["chat"], "embedding_model": st["models"]["embeddings"],
                "speech_configured": bool(s.sarvam_api_key)})
 

@@ -11,7 +11,7 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.drugs.catalog import scan_text
 from app.models import Chunk, Patient
-from app.providers import embed, openrouter, speech
+from app.providers import embed, gemini, speech
 from app.rag import guard, index
 from app.safety import engine
 
@@ -67,18 +67,18 @@ _ANSWER_SCHEMA = {"type": "object", "properties": {"sentences": {"type": "array"
 
 async def _model_answer(question: str, facts: list[Chunk]) -> list[dict] | None:
     """Model written sentences with fact numbers, or None (no key, or the model failed) so the extractive path runs."""
-    if not openrouter.configured():
+    if not gemini.configured():
         return None
     numbered = "\n".join(f"[{i + 1}] {c.text}" for i, c in enumerate(facts))
     prompt = ("Answer the patient's question using ONLY these numbered facts. Write short plain sentences. Every sentence "
               "must list the fact numbers it uses in the cites field only, never inside the sentence text. Do not add anything that is not in the facts. If the facts do not answer the question, return no sentences.\n\n"
               f"Facts:\n{numbered}\n\nQuestion: {question}")
-    body = {"model": get_settings().openrouter_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens, "messages": [{"role": "user", "content": prompt}],
+    body = {"model": get_settings().gemini_model, "temperature": 0, "max_tokens": get_settings().llm_max_tokens, "messages": [{"role": "user", "content": prompt}],
             "response_format": {"type": "json_schema", "json_schema": {"name": "answer", "strict": True, "schema": _ANSWER_SCHEMA}}}
     try:
-        data = await openrouter.post("/chat/completions", body, timeout=45)
+        data = await gemini.post("/chat/completions", body, timeout=45)
         return json.loads(data["choices"][0]["message"]["content"])["sentences"]
-    except (openrouter.OpenRouterError, KeyError, IndexError, TypeError, ValueError):
+    except (gemini.GeminiError, KeyError, IndexError, TypeError, ValueError):
         log.warning("model answer failed, using extractive")
         return None
 
@@ -176,7 +176,7 @@ async def run(patient_id: uuid.UUID, question: str, lang: str, viewer: str = "pa
             engine_name = "extractive"
             kept = [{"text": c.text, "cites": [str(c.id)]} for c in top[:4]]
         else:
-            engine_name, kept = "openrouter", []
+            engine_name, kept = "gemini", []
             for m in model:
                 ids = [str(top[i - 1].id) for i in m.get("cites", []) if 1 <= i <= len(top)]
                 text = strip_markers(m["text"], m.get("cites", []))

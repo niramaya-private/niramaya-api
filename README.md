@@ -3,7 +3,7 @@
 FastAPI backend and system of record for the Niramaya capstone. Decision support only, synthetic data only.
 
 ## Stack
-Python 3.12, FastAPI, SQLAlchemy (async), Postgres 16 + pgvector, Neo4j 5, S3 (adobe/s3mock locally), OpenRouter (chat, OCR, embeddings) and Sarvam.
+Python 3.12, FastAPI, SQLAlchemy (async), Postgres 16 + pgvector, Neo4j 5, S3 (adobe/s3mock locally), Gemini (chat, OCR, embeddings) and Sarvam.
 
 ## Run locally
 ```
@@ -17,9 +17,9 @@ Seeded logins (request a code at `/api/auth/otp/request`, the code is returned a
 `doctor@niramaya.demo`, `admin@niramaya.demo`, `desk@niramaya.demo`, `ravi.kumar@niramaya.demo`.
 
 ## Agent harness and language model
-`POST /api/agent/run` streams `step`, `answer` and `done` events. The model comes from `LLM_PROVIDER` (auto, openrouter, gemini, fake): `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` (default google/gemini-2.5-flash; an optional `GEMINI_API_KEY` is only a last resort fallback), else the offline planner, which still searches the knowledge base and case memories. A quota or network failure falls back to the offline planner with a note. Browser microphone clips (webm, ogg, wav) go to `POST /api/consults/{id}/audio?seq=n` and need ffmpeg, which the image installs. Recording needs the patient's `record` scope.
+`POST /api/agent/run` streams `step`, `answer` and `done` events. The model comes from `LLM_PROVIDER` (auto, gemini, gemini, fake): `GEMINI_API_KEY` and `GEMINI_MODEL` (default google/gemini-2.5-flash; an optional `GEMINI_API_KEY` is only a last resort fallback), else the offline planner, which still searches the knowledge base and case memories. A quota or network failure falls back to the offline planner with a note. Browser microphone clips (webm, ogg, wav) go to `POST /api/consults/{id}/audio?seq=n` and need ffmpeg, which the image installs. Recording needs the patient's `record` scope.
 
-All model calls go through OpenRouter (`app/providers/openrouter.py`, with a circuit breaker): chat `OPENROUTER_MODEL`, lab report OCR `OPENROUTER_OCR_MODEL`, 256 wide embeddings `OPENROUTER_EMBED_MODEL`. Without `OPENROUTER_API_KEY` the offline fakes answer. Vectors from different embedding models are not comparable: after changing the key state or the embed model run `python -m scripts.reindex_embeddings --yes`.
+All model calls go through Gemini (`app/providers/gemini.py`, with a circuit breaker): chat `GEMINI_MODEL`, lab report OCR `GEMINI_OCR_MODEL`, 256 wide embeddings `GEMINI_EMBED_MODEL`. Without `GEMINI_API_KEY` the offline fakes answer. Vectors from different embedding models are not comparable: after changing the key state or the embed model run `python -m scripts.reindex_embeddings --yes`.
 
 ## Checking your work
 There are no test suites in this repo on purpose. Run the stack, then exercise the feature for real: curl against `http://localhost:8000/api`, the browser for the web app, the device simulator in niramaya-firmware for the desk device. See Demo data below for `scripts.seed_demo`.

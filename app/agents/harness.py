@@ -164,6 +164,9 @@ async def _offline(r: Run, q: str, body, history: list[dict]) -> AsyncIterator[d
     if plan is None:
         plan, problem = await routing.doctor_plan(r.ctx, rq, body.patient_id, body.consult_id)
     r.t["plan_ms"] += round((time.perf_counter() - t0) * 1000)
+    if problem and not plan:  # the question is about a patient we cannot see: say so plainly, do not pad it with unrelated knowledge base or earlier consult text
+        r.problem = problem
+        return
     plan = list(plan) + [("kb_search", {"query": q}), ("case_search", {"query": q})]
     if body.web:
         plan.append(("web_search", {"query": q}))

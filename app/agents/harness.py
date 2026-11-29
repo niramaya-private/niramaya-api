@@ -217,13 +217,21 @@ async def _llm_loop(r: Run, q: str, body, history: list[dict]) -> AsyncIterator[
 
 
 PREOP = re.compile(r"\b(surger\w*|operat\w+|procedure|anaesthe\w+|anesthe\w+|pre-?op\w*|fit for|fitness|watch out|be careful|before (?:the )?(?:surgery|operation|procedure)|which tests|what tests|tests? (?:to|before|should))\b", re.I)
-PROTECT = re.compile(r"\[\d+\]|\b[A-Z]{2,}[A-Za-z]*\b|\b\d[\d./-]*\s?(?:mg|mcg|g|ml|IU|units?|%)\B|\b\d[\d./-]*\b")
+PROTECT = re.compile(r"\[\d+\]|\b\d{1,2}:\d{2}\b|\b[A-Z]{2,}[A-Za-z]*\b|\b\d[\d./-]*\s?(?:mg|mcg|g|ml|IU|units?|%)\B|\b\d[\d./-]*\b")
 
 
-async def _translate_safe(text: str, lang: str) -> tuple[str, bool]:
+async def _translate_safe(text: str, lang: str, merge: int = 0) -> tuple[str, bool]:
     """Translate sentence by sentence (in parallel). Abbreviations (INR), doses, numbers and citation marks are swapped for placeholders first, because the translator turns INR into rupees.
     The answer is one language: if any sentence cannot be translated with its placeholders intact, the whole answer stays in English."""
     chunks = [c for c in re.split(r"(?<=[.!?\]])\s+(?!\[)", text) if c.strip()]
+    if merge:  # fewer, longer calls (the patient app): sentences are joined up to `merge` characters, the placeholders still protect every number, dose and citation mark
+        joined: list[str] = []
+        for c in chunks:
+            if joined and len(joined[-1]) + len(c) < merge:
+                joined[-1] += " " + c
+            else:
+                joined.append(c)
+        chunks = joined
     sem = asyncio.Semaphore(4)
 
     async def one(chunk: str) -> str | None:
@@ -253,7 +261,16 @@ async def _translate_safe(text: str, lang: str) -> tuple[str, bool]:
             if did and all(h in out for h in held):
                 return out.rstrip() + (" " + cites if cites else "")
         return None
-    parts = await asyncio.gather(*(one(c) for c in chunks))
+    async def robust(chunk: str) -> str | None:
+        got = await one(chunk)
+        if got is None and merge:  # a joined chunk came back with a mangled placeholder: its sentences are tried one by one, so one odd sentence does not cost the whole answer
+            subs = [c for c in re.split(r"(?<=[.!?\]])\s+(?!\[)", chunk) if c.strip()]
+            if len(subs) > 1:
+                each = await asyncio.gather(*(one(c) for c in subs))
+                if all(e is not None for e in each):
+                    return " ".join(each)
+        return got
+    parts = await asyncio.gather(*(robust(c) for c in chunks))
     if not chunks or any(p is None for p in parts):
         return text, False
     return " ".join(parts).replace("ਃ", ":"), True  # Sarvam writes a visarga where Punjabi wants a colon

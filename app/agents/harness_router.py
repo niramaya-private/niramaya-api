@@ -1,4 +1,4 @@
-"""POST /api/agent/run: the harness as a server sent event stream. Events: step, answer, done (or error)."""
+"""POST /api/agent/run: the harness as a server sent event stream. Events: step, answer, done (or error). Doctors and patients; a patient gets the patient harness (own record only)."""
 import json
 import logging
 
@@ -7,7 +7,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents import chat, harness
+from app.agents import chat, harness, patient_harness
 from app.agents.chat_router import Turn
 from app.agents.toolkit import CHAT_LIMIT, Ctx, rate
 from app.audit.service import add_audit
@@ -43,7 +43,7 @@ def _sse(ev: dict) -> str:
 
 
 @router.post("/run")
-async def run(body: RunIn, principal: Principal = Depends(require_role("doctor")), session: AsyncSession = Depends(get_session)):
+async def run(body: RunIn, principal: Principal = Depends(require_role("doctor", "patient")), session: AsyncSession = Depends(get_session)):
     rate(principal.user_id, "chat", CHAT_LIMIT)
     hist = [{"role": h.role, "content": h.content[:1000]} for h in body.history]
 
@@ -52,13 +52,13 @@ async def run(body: RunIn, principal: Principal = Depends(require_role("doctor")
             ctx = Ctx(s, principal)
             answer = None
             try:
-                async for ev in harness.run(ctx, body, hist):
+                async for ev in (patient_harness.run(ctx, body, hist) if principal.role == "patient" else harness.run(ctx, body, hist)):
                     if ev["type"] == "answer":
                         answer = ev
                     yield _sse(ev)
                 if answer is not None:
                     conv = await chat.save(s, ctx, body.conversation_id, body.message, {"answer": answer["answer"], "state": answer["state"], "sources": answer["sources"]})
-                    add_audit(s, "agent.run", "allow", actor_user_id=principal.user_id, actor_role="doctor", resource_type="agent_conversation", resource_id=str(conv.id), ip=principal.ip,
+                    add_audit(s, "agent.run", "allow", actor_user_id=principal.user_id, actor_role=principal.role, resource_type="agent_conversation", resource_id=str(conv.id), ip=principal.ip,
                               details={"agent_assisted": True, "state": answer["state"], "provider": answer["provider"], "tools": [c["tool"] for c in answer["tool_calls"]], "chars": len(body.message)})
                     await s.commit()
                     yield _sse({"type": "saved", "conversation_id": str(conv.id)})

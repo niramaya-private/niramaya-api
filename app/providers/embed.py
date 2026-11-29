@@ -45,9 +45,17 @@ def _fit(v: list[float]) -> list[float]:
     return [x / n for x in v]
 
 
+BATCH = 100  # Google accepts at most 100 inputs per embeddings request
+
+
 async def embed(texts: list[str]) -> list[list[float]]:
-    if not texts:
-        return []
+    out: list[list[float]] = []
+    for i in range(0, len(texts), BATCH):
+        out += await _embed_batch(texts[i:i + BATCH])
+    return out
+
+
+async def _embed_batch(texts: list[str]) -> list[list[float]]:
     if not gemini.configured():
         return [fake_embed(t) for t in texts]
     try:

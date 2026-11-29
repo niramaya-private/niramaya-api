@@ -61,7 +61,7 @@ def compose(facts: list, subject: str) -> list[tuple[str, list[int]]]:
         if t == "allergies":
             s = f"{who} has {len(items)} recorded {'allergy' if len(items) == 1 else 'allergies'}: {_join(items)}." if items else empty[0]
         elif t == "conditions":
-            s = (f"{who} has {len(items)} active condition{'' if len(items) == 1 else 's'} on record: {_join(items)}." if first else f"Conditions on record: {_join(items)}.") if items else empty[0]
+            s = (f"{who} has {len(items)} recorded medical condition{'' if len(items) == 1 else 's'} (diseases): {_join(items)}." if first else f"Medical conditions (diseases) on record: {_join(items)}.") if items else empty[0]
         elif t == "medicines":
             s = (f"Current medicines: {_join(items)}." if not first else f"{who} is on: {_join(items)}.") if items else empty[0]
         elif t == "vitals":

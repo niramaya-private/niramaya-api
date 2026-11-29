@@ -366,6 +366,7 @@ class Appointment(Base):
     confirmation: Mapped[str] = mapped_column(String(10), default="confirmed", server_default="confirmed")  # pending | confirmed | declined
     decline_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
     rescheduled_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rescheduled_by: Mapped[str | None] = mapped_column(String(10), nullable=True)  # doctor | patient: who moved it last
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

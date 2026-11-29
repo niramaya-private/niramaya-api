@@ -67,7 +67,7 @@ async def reschedule(appointment_id: str, body: RescheduleIn, principal: Princip
     if any(o.starts_at.astimezone(TZ).date() == when.date() for o in others):
         raise Conflict("ALREADY_BOOKED_THAT_DAY", "You already have an appointment with this doctor that day.")
     old = a.starts_at
-    a.rescheduled_from, a.starts_at, a.confirmation, a.updated_at = old, when, "pending", utcnow()
+    a.rescheduled_from, a.rescheduled_by, a.starts_at, a.confirmation, a.updated_at = old, "patient", when, "pending", utcnow()
     try:
         await appointment_changed(session, a, "appointment_rescheduled", "patient")
         await session.commit()
@@ -124,7 +124,7 @@ async def move(appointment_id: str, body: MoveIn, principal: Principal = Depends
     when = await check_slot(session, d, body.starts_at)
     if when == a.starts_at.astimezone(TZ):
         raise Conflict("SAME_SLOT", "That is the time it already has.")
-    a.rescheduled_from, a.starts_at, a.confirmation, a.decline_note, a.updated_at = a.starts_at, when, "confirmed", (body.note or "").strip() or None, utcnow()
+    a.rescheduled_from, a.rescheduled_by, a.starts_at, a.confirmation, a.decline_note, a.updated_at = a.starts_at, "doctor", when, "confirmed", (body.note or "").strip() or None, utcnow()
     _audit(session, principal, a, "appointment.move", to=when.isoformat())
     try:
         await appointment_changed(session, a, "appointment_moved", "doctor")

@@ -83,10 +83,11 @@ async def vitals_flagged(session: AsyncSession, patient: Patient, worst: dict[st
                            tab="monitoring", key=t)
 
 
-async def dose_logged(session: AsyncSession, patient: Patient, med, status: str, taken: int, skipped: int, skipped_recent: int) -> None:
+async def dose_logged(session: AsyncSession, patient: Patient, med, status: str, taken: int, skipped: int, skipped_recent: int, d3: dict | None = None) -> None:
     """A routine dose log updates the doctor's counters quietly. Three skipped doses of one medicine in three days is a bell item."""
     await tell_doctors(session, patient, "missed_doses", {"medicine": med.name, "count": skipped_recent},
-                       ("dose.summary", {"medication_id": str(med.id), "status": status, "taken": taken, "skipped": skipped}),
+                       ("dose.summary", {"medication_id": str(med.id), "status": status, "taken": taken, "skipped": skipped,
+                                       "today": {"taken": taken, "skipped": skipped}, "3d": d3 or {"taken": taken, "skipped": skipped}}),
                        tab="medicines", key=str(med.id), quiet=not (status == "skipped" and skipped_recent >= 3))
 
 

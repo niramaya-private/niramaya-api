@@ -149,11 +149,16 @@ async def _tell_doctors(session, patient, med, status: str) -> None:
     from app.notifications.activity import dose_logged
     day = datetime.now(TZ).date()
     start = datetime.combine(day, time.min, tzinfo=TZ)
-    counts = dict((await session.execute(select(DoseEvent.status, func.count()).where(
-        DoseEvent.patient_id == patient.id, DoseEvent.scheduled_at >= start, DoseEvent.scheduled_at < start + timedelta(days=1)).group_by(DoseEvent.status))).all())
+    end = start + timedelta(days=1)
+
+    async def window(since) -> dict:
+        return dict((await session.execute(select(DoseEvent.status, func.count()).where(
+            DoseEvent.patient_id == patient.id, DoseEvent.scheduled_at >= since, DoseEvent.scheduled_at < end).group_by(DoseEvent.status))).all())
+    counts, counts3 = await window(start), await window(start - timedelta(days=2))  # 3d is the window the missed doses rule uses
     recent = int(await session.scalar(select(func.count()).select_from(DoseEvent).where(
         DoseEvent.medication_id == med.id, DoseEvent.status == "skipped", DoseEvent.scheduled_at >= start - timedelta(days=2))) or 0)
-    await dose_logged(session, patient, med, status, counts.get("taken", 0), counts.get("skipped", 0), recent)
+    await dose_logged(session, patient, med, status, counts.get("taken", 0), counts.get("skipped", 0), recent,
+                      d3={"taken": counts3.get("taken", 0), "skipped": counts3.get("skipped", 0)})
 
 
 class DoseIn(BaseModel):

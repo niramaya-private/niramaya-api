@@ -173,6 +173,7 @@ async def set_status(appointment_id: str, body: StatusIn, principal: Principal =
     a.status, a.updated_at = body.status, utcnow()
     if a.confirmation == "pending":
         a.confirmation = "confirmed"   # the doctor acting on the visit confirms it
+    a.rescheduled_by = None   # acted on by the desk: the Rescheduled word is done, it is an ordinary visit again
     add_audit(session, "appointment.status", "allow", actor_user_id=principal.user_id, actor_role="doctor", patient_id=a.patient_id,
               resource_type="appointment", resource_id=str(a.id), ip=principal.ip, details={"status": body.status})
     await appointment_changed(session, a, None, "doctor")

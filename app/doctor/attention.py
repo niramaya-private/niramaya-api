@@ -25,12 +25,15 @@ from app.vaccines.models import Vaccination
 router = APIRouter(prefix="/api/doctor", tags=["attention"])
 doctor = require_role("doctor")
 SHOW = 3
+NEW_DAYS = 7  # a document is new for a week after the patient uploads it
 PASSIVE = ("steps", "sleep_hours", "weight")
 
 
 def _tile(key: str, href: str, rows: list[dict], count: int | None = None, roster: bool = False) -> dict:
     """`roster` tiles point at the patient list narrowed to the patients concerned, so the count and the list agree."""
-    if roster and rows:
+    if roster and rows and len({str(r["patient_id"]) for r in rows}) == 1:
+        href = rows[0]["href"]  # one patient: straight to the place on their chart
+    elif roster and rows:
         href = "/patients?why=" + key + "&only=" + ",".join(dict.fromkeys(str(r["patient_id"]) for r in rows))
     return {"key": key, "count": len(rows) if count is None else count, "href": href, "items": rows[:SHOW]}
 
@@ -61,19 +64,30 @@ async def attention(principal: Principal = Depends(doctor), session: AsyncSessio
     unread = (await session.execute(select(CareMessage.patient_id, func.count(), func.max(CareMessage.created_at)).where(
         CareMessage.doctor_user_id == uid, CareMessage.sender == "patient", CareMessage.read_at.is_(None)).group_by(CareMessage.patient_id))).all()
     unread_names = {pid: n for pid, n in (await session.execute(select(Patient.id, User.name).join(User, User.id == Patient.user_id).where(Patient.id.in_([u[0] for u in unread])))).all()} if unread else {}
-    tiles.append(_tile("messages", "/inbox?tab=messages", [{"patient_id": p, "name": unread_names.get(p), "label": str(c), "at": at, "href": "/inbox?tab=messages"} for p, c, at in sorted(unread, key=lambda x: x[2])],
-                       count=sum(c for _, c, _ in unread)))
+    # A message thread is a care relationship, not chart data, so it stays reachable after a grant is revoked and the name may remain.
+    # It carries no preview text then: the item says access_ended and its label stays empty. The count is conversations with
+    # unread messages, one row each, the same rows the Messages tab shows when opened with unread=1.
+    granted = set(ids)
+    tiles.append(_tile("messages", "/inbox?tab=messages&unread=1", [
+        {"patient_id": p, "name": unread_names.get(p), "label": str(c) if p in granted else None, "at": at, "href": "/inbox?tab=messages&unread=1&patient=" + str(p),
+         "access_ended": p not in granted} for p, c, at in sorted(unread, key=lambda x: x[2])]))
     overdue = (await session.execute(select(CareTask, User.name).join(Patient, Patient.id == CareTask.patient_id).join(User, User.id == Patient.user_id)
                                      .where(CareTask.doctor_user_id == uid, CareTask.status == "open", CareTask.due_at < now).order_by(CareTask.due_at))).all()
-    tiles.append(_tile("tasks", "/inbox?tab=tasks", [{"patient_id": t.patient_id, "name": n, "label": t.title, "at": t.due_at, "href": "/inbox?tab=tasks"} for t, n in overdue]))
+    tiles.append(_tile("tasks", "/inbox?tab=tasks&state=overdue", [{"patient_id": t.patient_id, "name": n, "label": t.title, "at": t.due_at, "href": "/inbox?tab=tasks&state=overdue"} for t, n in overdue]))
 
     # Patient data below: active read grants only.
-    labs = (await session.scalars(select(LabResult).where(LabResult.patient_id.in_(ids), LabResult.status == "draft").order_by(LabResult.created_at))).all() if ids else []
+    labs = (await session.scalars(select(LabResult).where(LabResult.patient_id.in_(ids), LabResult.status == "draft", LabResult.flag != "normal").order_by(LabResult.created_at))).all() if ids else []
     tiles.append(_tile("results", "/inbox?tab=results", [item(l.patient_id, f"{l.analyte} {l.flag}", l.created_at, "/inbox?tab=results", state="draft") for l in labs]))
+    # New documents: uploaded by the patient in the last NEW_DAYS days. One row per patient, so the count equals the rows of the
+    # roster it opens (or the single patient's documents section).
     docs = (await session.scalars(select(Document).join(Patient, Patient.id == Document.patient_id).where(
-        Document.patient_id.in_(ids), Document.deleted_at.is_(None), Document.created_at > now - timedelta(days=3), Document.uploaded_by_user_id == Patient.user_id)
+        Document.patient_id.in_(ids), Document.deleted_at.is_(None), Document.created_at > now - timedelta(days=NEW_DAYS), Document.uploaded_by_user_id == Patient.user_id)
         .order_by(Document.created_at.desc()))).all() if ids else []
-    tiles.append(_tile("documents", "/inbox?tab=results", [item(d.patient_id, d.filename, d.created_at, f"/patients/{d.patient_id}?tab=records&section=documents") for d in docs]))
+    per: dict = {}
+    for d in docs:
+        per.setdefault(d.patient_id, []).append(d)
+    tiles.append(_tile("documents", "/patients", [item(p, ds[0].filename if len(ds) == 1 else str(len(ds)), ds[0].created_at, f"/patients/{p}?tab=records&section=documents", count=len(ds))
+                                                  for p, ds in per.items()], roster=True))
 
     vit = (await session.scalars(select(Vital).where(Vital.patient_id.in_(ids), Vital.measured_at > now - timedelta(days=2), Vital.type.notin_(PASSIVE),
                                                      Vital.source.in_(("manual", "healthkit", "device"))).order_by(Vital.measured_at.desc()))).all() if ids else []
@@ -99,7 +113,7 @@ async def attention(principal: Principal = Depends(doctor), session: AsyncSessio
     tiles.append(_tile("vaccinations", "/patients", [item(v.patient_id, v.vaccine, v.created_at, f"/patients/{v.patient_id}?tab=records&section=vaccines") for v in vax], roster=True))
     refs = (await session.execute(select(Referral, User.name).join(Patient, Patient.id == Referral.patient_id).join(User, User.id == Patient.user_id).where(
         Referral.to_doctor_id == uid, Referral.status == "patient_accepted"))).all()
-    tiles.append(_tile("referrals", "/referrals", [{"patient_id": r.patient_id, "name": n, "label": r.urgency, "at": r.updated_at, "href": f"/referrals/{r.id}"} for r, n in refs]))
+    tiles.append(_tile("referrals", "/referrals?tab=inbox&status=patient_accepted", [{"patient_id": r.patient_id, "name": n, "label": r.urgency, "at": r.updated_at, "href": f"/referrals/{r.id}"} for r, n in refs]))
 
     for pid in shown:  # consent check and one audit row per patient whose data is on the page
         await authorize(session, principal, str(pid), "read", "attention")

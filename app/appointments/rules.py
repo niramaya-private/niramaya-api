@@ -37,4 +37,6 @@ def display_status(a: Appointment) -> str:
         return a.status
     if a.confirmation == "pending":
         return "rescheduled" if a.rescheduled_from else "requested"
+    if a.rescheduled_from and a.rescheduled_by == "doctor":
+        return "rescheduled"  # the doctor moved it: the patient sees Rescheduled until they or the desk act on it
     return "confirmed"
